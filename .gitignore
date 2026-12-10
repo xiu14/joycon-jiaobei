@@ -1,0 +1,8 @@
+logs/
+recordings/
+node_modules/
+dist/
+*.log
+*.bak.*
+.env
+__pycache__/

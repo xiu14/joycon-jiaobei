@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Joy-Con 传感器测试</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 16px; background: #141414; color: #e6e6e6;
+    font: 16px/1.5 system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; color: #aaa; }
+  #env { margin: 0 0 16px; color: #999; font-size: 14px; }
+  .actions, .rec { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  button {
+    font: inherit; padding: 12px 18px; border: 0; border-radius: 10px;
+    background: #c8402a; color: #fff;
+  }
+  button.secondary { background: #2c2c2c; color: #ddd; }
+  button.recording { background: #2f8f4e; }
+  input {
+    flex: 1 1 100%; font: inherit; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid #333; background: #1d1d1d; color: #e6e6e6;
+  }
+  #recInfo { align-self: center; color: #aaa; font-size: 14px; }
+  .card { background: #1d1d1d; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+  .row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .badge { color: #aaa; font-size: 14px; }
+  pre { margin: 0; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
+  canvas { width: 100%; height: 120px; background: #111; border-radius: 8px; margin: 8px 0 4px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; margin-bottom: 8px; }
+  .la { color: #e8a33d; }
+  .lw { color: #5aa9e6; }
+  #summary:not(:empty) { background: #1d1d1d; border-radius: 12px; padding: 12px; }
+  #log { color: #9a9a9a; max-height: 50vh; overflow: auto; }
+</style>
+</head>
+<body>
+  <h1>Joy-Con 传感器测试</h1>
+  <p id="env"></p>
+  <div class="actions">
+    <button id="add">添加手柄</button>
+    <button id="addAny" class="secondary">列出全部 HID 设备</button>
+  </div>
+  <div id="cards"></div>
+  <div class="rec">
+    <input id="note" placeholder="备注这次做了什么，比如：L 平放，按键朝上">
+    <button id="rec">开始录制</button>
+    <span id="recInfo"></span>
+  </div>
+  <pre id="summary"></pre>
+  <h2>日志</h2>
+  <pre id="log"></pre>
+  <script type="module" src="probe.js"></script>
+</body>
+</html>
