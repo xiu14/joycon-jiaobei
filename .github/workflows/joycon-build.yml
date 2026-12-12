@@ -1,0 +1,239 @@
+name: joycon-build
+
+# Joy-Con 掷筊的构建和发布都在这里跑（本机不编译）。
+# 本机入口：bash scripts/gha-build.sh（见 README「构建和发布」）。
+# 脚本把工作区快照成临时 commit 强推到 ci/joycon 触发本 workflow，参数写在 commit message 的 trailer 里：
+#   Joycon-CI-Mode: full | gradle | publish
+#   Joycon-CI-Args: gradle 模式的 Gradle 任务
+#   Joycon-CI-Changelog-B64: publish 模式的更新说明（base64）
+# full：网页单测 + 打 release APK，artifact joycon-apk 保留 3 天。
+# gradle：只跑给定的 Gradle 任务，报告 artifact joycon-gradle-reports。
+# publish：同 full，再建 Release v<versionName>，挂上 APK 和 version.json 并设为 latest；
+#   App 从 releases/latest/download/version.json 检查更新（UpdateManager.kt）。
+# 版本号在 android/version.properties。
+# 签名：Secrets JIAOBEI_KEYSTORE_B64 / JIAOBEI_KEYSTORE_PASSWORD / JIAOBEI_KEY_ALIAS / JIAOBEI_KEY_PASSWORD，
+#   原件在 VPS 的 ~/.config/joycon-jiaobei/。缺了就用临时 debug 签名（装不上已安装的版本），publish 直接失败。
+
+on:
+  push:
+    branches:
+      - ci/joycon
+
+concurrency:
+  group: joycon-build
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # 手机上安装的版本的签名证书（公开信息，不是密钥）
+  EXPECTED_CERT_SHA256: 539d8fe7ccc643fce246752a0a87efc8489f711a09e644041b24c65c682df9a0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Plan
+        id: plan
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          trailer() {
+            printf '%s\n' "$COMMIT_MESSAGE" | sed -n "s/^$1:[[:space:]]*//p" | tail -n 1 | tr -d '\r'
+          }
+          mode="$(trailer Joycon-CI-Mode)"
+          args="$(trailer Joycon-CI-Args)"
+          changelog_b64="$(trailer Joycon-CI-Changelog-B64)"
+          mode="${mode:-full}"
+          case "$mode" in
+            full|gradle|publish) ;;
+            *) echo "未知 Joycon-CI-Mode：$mode" >&2; exit 1 ;;
+          esac
+          if [[ "$mode" == 'gradle' && -z "$args" ]]; then
+            echo 'gradle 模式需要在 Joycon-CI-Args 里写 Gradle 任务' >&2
+            exit 1
+          fi
+          if [[ "$mode" == 'publish' ]]; then
+            changelog="$(printf '%s' "$changelog_b64" | base64 --decode)"
+            if [[ -z "${changelog//[[:space:]]/}" ]]; then
+              echo 'publish 模式需要更新说明（Joycon-CI-Changelog-B64）' >&2
+              exit 1
+            fi
+          fi
+          {
+            printf 'mode=%s\n' "$mode"
+            printf 'args=%s\n' "$args"
+            printf 'changelog_b64=%s\n' "$changelog_b64"
+          } >> "$GITHUB_OUTPUT"
+          printf 'mode=%s\nargs=%s\n' "$mode" "$args"
+
+      - name: Read version
+        id: version
+        run: |
+          read_property() {
+            sed -n "s/^$1=//p" android/version.properties | head -n 1 | tr -d '\r[:space:]'
+          }
+          code="$(read_property versionCode)"
+          name="$(read_property versionName)"
+          [[ "$code" =~ ^[0-9]+$ && -n "$name" ]] || { echo "version.properties 版本号无效：code=$code name=$name" >&2; exit 1; }
+          printf 'code=%s\nname=%s\ntag=v%s\n' "$code" "$name" "$name" >> "$GITHUB_OUTPUT"
+
+      # 构建前先检查版本号和 tag，免得白编一趟。
+      - name: Check release version
+        if: steps.plan.outputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ steps.version.outputs.code }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG 已存在，先改 android/version.properties" >&2
+            exit 1
+          fi
+          status="$(curl -sL -o "$RUNNER_TEMP/latest.json" -w '%{http_code}' \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/version.json")"
+          case "$status" in
+            200) current="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("versionCode", 0)))' "$RUNNER_TEMP/latest.json")" ;;
+            404) current=0 ;;
+            *) echo "读取线上 version.json 失败：HTTP $status" >&2; exit 1 ;;
+          esac
+          (( CODE > current )) || { echo "versionCode $CODE 不大于线上 $current，App 不会提示更新" >&2; exit 1; }
+          echo "发布 $TAG（versionCode $CODE，线上 $current）"
+
+      # ubuntu-latest 默认 JDK 太新，固定 17。
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # key 只算影响依赖的文件；版本号单独放在 version.properties，发版不会另存一份缓存。
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: joycon-gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/*', 'android/gradle.properties') }}
+          restore-keys: |
+            joycon-gradle-${{ runner.os }}-
+
+      - name: Install signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.JIAOBEI_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.JIAOBEI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.JIAOBEI_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.JIAOBEI_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" ]]; then
+            echo "::warning::没有 JIAOBEI_KEYSTORE_B64，使用临时 debug 签名，不能覆盖安装手机上的版本"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "JIAOBEI_KEYSTORE=$RUNNER_TEMP/release.keystore"
+            echo "JIAOBEI_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "JIAOBEI_KEY_ALIAS=$KEY_ALIAS"
+            echo "JIAOBEI_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "SIGNED_WITH_RELEASE_KEY=1"
+          } >> "$GITHUB_ENV"
+
+      - name: Web tests
+        if: steps.plan.outputs.mode != 'gradle'
+        run: node --test tests/*.test.mjs
+
+      - name: Build APK
+        if: steps.plan.outputs.mode != 'gradle'
+        run: ./android/gradlew -p android --no-daemon --console=plain :app:assembleRelease
+
+      - name: Gradle tasks
+        if: steps.plan.outputs.mode == 'gradle'
+        env:
+          CI_ARGS: ${{ steps.plan.outputs.args }}
+        run: |
+          read -ra tasks <<< "$CI_ARGS"
+          ./android/gradlew -p android --no-daemon --console=plain "${tasks[@]}"
+
+      - name: Collect APK
+        if: steps.plan.outputs.mode != 'gradle'
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          mkdir -p out
+          apk="out/joycon-jiaobei-v$VERSION_NAME.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          certs="$("$apksigner" verify --print-certs "$apk")"
+          digest="$(printf '%s\n' "$certs" | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)"
+          echo "证书 SHA-256：$digest"
+          # 用了正式密钥时核对证书：签名不对的包覆盖不了手机上的版本（只能卸载重装，数据会丢）
+          if [[ "${SIGNED_WITH_RELEASE_KEY:-}" == 1 && "$digest" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "签名证书不是 $EXPECTED_CERT_SHA256" >&2
+            exit 1
+          fi
+
+      - name: Upload APK
+        if: steps.plan.outputs.mode == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: joycon-apk
+          path: out/*.apk
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload Gradle reports
+        if: always() && steps.plan.outputs.mode == 'gradle'
+        uses: actions/upload-artifact@v4
+        with:
+          name: joycon-gradle-reports
+          path: android/**/build/reports/
+          retention-days: 3
+          if-no-files-found: ignore
+
+      # 先建草稿、传完 APK 和 version.json 再正式发布，latest/download/version.json 不会指向还没传完的 APK。
+      - name: Publish release
+        if: steps.plan.outputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGELOG_B64: ${{ steps.plan.outputs.changelog_b64 }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "${SIGNED_WITH_RELEASE_KEY:-}" == 1 ]] || { echo "缺少签名 Secrets，拒绝发布" >&2; exit 1; }
+          apk="out/joycon-jiaobei-v$VERSION_NAME.apk"
+          printf '%s' "$CHANGELOG_B64" | base64 --decode > "$RUNNER_TEMP/notes.md"
+          python3 - "$apk" "$RUNNER_TEMP/notes.md" > out/version.json <<'EOF'
+          import datetime, hashlib, json, os, sys
+          apk, notes = sys.argv[1:]
+          repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"]
+          asset = os.path.basename(apk)
+          h = hashlib.sha256()
+          with open(apk, "rb") as f:
+              for block in iter(lambda: f.read(1 << 20), b""):
+                  h.update(block)
+          print(json.dumps({
+              "app": "joycon-jiaobei",
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{asset}",
+              "size": os.path.getsize(apk),
+              "sha256": h.hexdigest(),
+              "changelog": open(notes, encoding="utf-8").read().strip(),
+              "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+          }, ensure_ascii=False, indent=2))
+          EOF
+          cat out/version.json
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Joy-Con 掷筊 $VERSION_NAME" --notes-file "$RUNNER_TEMP/notes.md" --draft
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$apk" out/version.json
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          printf '### Joy-Con 掷筊 %s 已发布\n\n- versionCode: %s\n- https://github.com/%s/releases/tag/%s\n' \
+            "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

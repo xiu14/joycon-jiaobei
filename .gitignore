@@ -6,3 +6,10 @@ dist/
 *.bak.*
 .env
 __pycache__/
+artifacts/
+android/.gradle/
+android/**/build/
+android/local.properties
+*.keystore
+*.jks
+signing.env

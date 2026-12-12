@@ -1,37 +1,169 @@
+// Sensor probe. Two sources feed the same pads:
+//  - native: inside the Android app, window.JoyConNative (Android input-device sensors)
+//  - hid:    in a desktop browser, WebHID talking the Joy-Con protocol directly
+// Samples are stored in physical units: acceleration in g, angular rate in °/s.
 import {
-  NINTENDO_VID, SUBCMD, OUTPUT_REPORT_SUBCMD, ACC_G_PER_LSB, GYRO_DPS_PER_LSB, RAW_SATURATION,
+  NINTENDO_VID, SUBCMD, OUTPUT_REPORT_SUBCMD, ACC_G_PER_LSB, GYRO_DPS_PER_LSB,
   subcommandPayload, parseInputReport, parseDeviceInfo, sideFromProductId,
 } from './lib/joycon.js';
+
+const native = window.JoyConNative ?? null;
 
 const $ = (id) => document.getElementById(id);
 const hex = (n, width = 2) => n.toString(16).padStart(width, '0');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // `|| 0` turns -0 into 0 so a resting sensor does not show "-0.00".
 const num = (v, digits = 2) => (Number(v.toFixed(digits)) || 0).toFixed(digits).padStart(digits ? 6 : 5);
+const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
 
+const STANDARD_GRAVITY = 9.80665;
 const HISTORY_MS = 3000;
 const CHART_MAX_G = 4;
 const CHART_MAX_DPS = 2400;
 const FREE_FALL_G = 0.3;
 const FREE_FALL_MIN_MS = 50;
+const SATURATION_RATIO = 0.98;
 const MAX_RECORD_MS = 60000;
-const COLUMNS = ['tMs', 'dev', 'timer', 'sub', 'ax', 'ay', 'az', 'gx', 'gy', 'gz'];
+const COLUMNS = ['tMs', 'dev', 'ax', 'ay', 'az', 'gx', 'gy', 'gz'];
+const HID_GYRO_LIMIT_DPS = 32767 * GYRO_DPS_PER_LSB;
+const HID_ACC_LIMIT_G = 32767 * ACC_G_PER_LSB;
 
-const joycons = new Map(); // HIDDevice -> state
+const pads = new Map(); // key -> pad
 let nextIndex = 0;
 let recording = null;
 
-// Log on the page (newest first) and mirror to the dev server.
+// ---------------------------------------------------------------- logging
+
 function log(msg, extra) {
   const line = `[${(performance.now() / 1000).toFixed(2)}s] ${msg}`;
   const box = $('log');
   box.textContent = `${line}\n${box.textContent}`.slice(0, 20000);
+  if (native) {
+    native.log(extra === undefined ? msg : `${msg} ${JSON.stringify(extra)}`);
+    return;
+  }
   fetch('/api/log', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(extra === undefined ? { msg } : { msg, extra }),
   }).catch(() => {});
 }
+
+// ---------------------------------------------------------------- pads
+
+function createPad({ key, side, name, source, gyroLimitDps, accLimitG }) {
+  const index = nextIndex++;
+  const pad = {
+    key, index, side, name, source, label: `#${index + 1} ${side}`,
+    gyroLimitDps, accLimitG, connected: true,
+    rate: 0, rateWindow: 0, history: [], last: null, satGyro: 0, satAcc: 0,
+    battery: null, info: null, rumble: null,
+  };
+  pads.set(key, pad);
+  createCard(pad);
+  return pad;
+}
+
+function ingest(pad, t, a, g) {
+  pad.rateWindow++;
+  const aMag = Math.hypot(a[0], a[1], a[2]);
+  const wMag = Math.hypot(g[0], g[1], g[2]);
+  if (Math.max(Math.abs(g[0]), Math.abs(g[1]), Math.abs(g[2])) >= pad.gyroLimitDps * SATURATION_RATIO) pad.satGyro++;
+  if (Math.max(Math.abs(a[0]), Math.abs(a[1]), Math.abs(a[2])) >= pad.accLimitG * SATURATION_RATIO) pad.satAcc++;
+  pad.history.push([t, aMag, wMag]);
+  pad.last = [a[0], a[1], a[2], g[0], g[1], g[2]];
+  if (recording) {
+    recording.samples.push([
+      round(t - recording.start, 1), pad.index,
+      round(a[0], 4), round(a[1], 4), round(a[2], 4),
+      round(g[0], 2), round(g[1], 2), round(g[2], 2),
+    ]);
+  }
+  const cutoff = t - HISTORY_MS;
+  while (pad.history.length && pad.history[0][0] < cutoff) pad.history.shift();
+}
+
+// ---------------------------------------------------------------- native source (Android app)
+
+function syncNativePads(list) {
+  const present = new Set();
+  for (const info of list) {
+    const key = `native-${info.id}`;
+    present.add(key);
+    let pad = pads.get(key);
+    if (!pad) {
+      // Android normally reports m/s² and rad/s, but input-device sensors may pass the
+      // kernel's units (g and °/s) straight through. maxRange tells which one we got.
+      const accScale = info.accMaxRange > 20 ? 1 / STANDARD_GRAVITY : 1;
+      const gyroScale = info.gyroMaxRange > 50 ? 1 : 180 / Math.PI;
+      pad = createPad({
+        key, side: info.side, name: info.name, source: 'native',
+        gyroLimitDps: info.gyroMaxRange * gyroScale,
+        accLimitG: info.accMaxRange * accScale,
+      });
+      Object.assign(pad, { nativeId: info.id, accScale, gyroScale, unitChecked: false, nativeInfo: info });
+      if (info.hasRumble) pad.rumble = (ms) => native.rumble(info.id, ms);
+      log(`${pad.label} 接入：${info.name}`, info);
+      log(`${pad.label} 单位：加速度按 ${accScale === 1 ? 'g' : 'm/s²'}，角速度按 ${gyroScale === 1 ? '°/s' : 'rad/s'} 换算`);
+    } else if (!pad.connected) {
+      pad.connected = true;
+      log(`${pad.label} 重新接入`);
+    }
+  }
+  for (const pad of pads.values()) {
+    if (pad.source === 'native' && pad.connected && !present.has(pad.key)) {
+      pad.connected = false;
+      log(`${pad.label} 断开了`);
+    }
+  }
+}
+
+// If the guess from maxRange was wrong, a resting pad reads ~9.8 instead of ~1 (or the reverse).
+function checkNativeUnits(pad, a, g) {
+  if (pad.unitChecked) return;
+  const aMag = Math.hypot(a[0], a[1], a[2]);
+  const wMag = Math.hypot(g[0], g[1], g[2]);
+  if (wMag > 20) return;
+  pad.unitChecked = true;
+  if (aMag > 8 && aMag < 12) {
+    pad.accScale /= STANDARD_GRAVITY;
+    pad.accLimitG /= STANDARD_GRAVITY;
+    log(`${pad.label} 静止时 |a|=${aMag.toFixed(2)}，加速度改按 m/s² 换算`);
+  } else if (aMag > 0.05 && aMag < 0.15) {
+    pad.accScale *= STANDARD_GRAVITY;
+    pad.accLimitG *= STANDARD_GRAVITY;
+    log(`${pad.label} 静止时 |a|=${aMag.toFixed(2)}，加速度改按 g 换算`);
+  } else {
+    log(`${pad.label} 静止时 |a|=${aMag.toFixed(2)} g，单位正常`);
+  }
+}
+
+window.JoyConNativeEvents = {
+  onPads(list) {
+    syncNativePads(list);
+  },
+  onBatch(batch) {
+    const now = performance.now();
+    for (const p of batch.pads) {
+      const pad = pads.get(`native-${p.id}`);
+      if (!pad || !p.s.length) continue;
+      pad.eventCounts = { acc: p.acc, gyro: p.gyro };
+      const newest = p.s[p.s.length - 1][0];
+      for (const s of p.s) {
+        // Sensor timestamps should share elapsedRealtimeNanos with batch.now; if they
+        // don't, keep the spacing between samples and pin the newest one to "now".
+        let lagMs = (batch.now - s[0]) / 1e6;
+        if (!(lagMs >= 0 && lagMs < 1000)) lagMs = (newest - s[0]) / 1e6;
+        const a = [s[1] * pad.accScale, s[2] * pad.accScale, s[3] * pad.accScale];
+        const g = [s[4] * pad.gyroScale, s[5] * pad.gyroScale, s[6] * pad.gyroScale];
+        checkNativeUnits(pad, a, g);
+        ingest(pad, now - lagMs, a, g);
+      }
+    }
+  },
+};
+
+// ---------------------------------------------------------------- WebHID source (desktop browser)
 
 function describeCollections(device) {
   const ids = (reports) => reports.map((r) => hex(r.reportId)).join(',') || '-';
@@ -43,7 +175,7 @@ function describeCollections(device) {
 async function requestDevices(filters) {
   wakeLock();
   if (!('hid' in navigator)) {
-    log('这个浏览器没有 navigator.hid，请用 Chrome 打开');
+    log('这个浏览器没有 navigator.hid，请用电脑上的 Chrome 打开');
     return;
   }
   try {
@@ -54,21 +186,21 @@ async function requestDevices(filters) {
     if (!devices.length && ms < 300) {
       log('选择框好像没弹出来就返回了，可能是系统没给 Chrome 开 HID 访问权限');
     }
-    for (const device of devices) await attach(device);
+    for (const device of devices) await attachHid(device);
   } catch (e) {
     log(`requestDevice 出错：${e.name} ${e.message}`);
   }
 }
 
-async function attach(device) {
-  const known = joycons.get(device);
+const hidKeys = new WeakMap(); // HIDDevice -> pad key
+let hidCounter = 0;
+
+async function attachHid(device) {
+  let key = hidKeys.get(device);
+  const known = key && pads.get(key);
   if (known?.connected) {
     log(`${known.label} 已经连着了`);
     return;
-  }
-  if (known) {
-    known.card.remove();
-    joycons.delete(device);
   }
   log(`设备 ${device.productName || '(无名)'} vid=${hex(device.vendorId, 4)} pid=${hex(device.productId, 4)}`,
     { collections: describeCollections(device) });
@@ -82,42 +214,47 @@ async function attach(device) {
     log(`打开设备失败：${e.name} ${e.message}`);
     return;
   }
-  const index = nextIndex++;
-  const side = sideFromProductId(device.productId);
-  const state = {
-    device, index, side, label: `#${index + 1} ${side}`,
-    seen: {}, reports: 0, rateWindow: 0, rate: 0, battery: null,
-    last: null, history: [], satGyro: 0, satAcc: 0, info: null, connected: true,
-  };
-  device.addEventListener('inputreport', (e) => onReport(state, e));
-  joycons.set(device, state);
-  createCard(state);
-  log(`${state.label} 已打开，等 1.5 秒看有没有 IMU 数据`);
-  await sleep(1500);
-  if (state.reports > 0) {
-    log(`${state.label} 已经在发 0x30 报告（系统驱动开好的），只发一条查询指令`);
-    await sendSteps(state, [[SUBCMD.DEVICE_INFO, []]]);
+  let pad = known;
+  if (pad) {
+    pad.connected = true;
   } else {
-    log(`${state.label} 没收到 0x30 报告，收到过：${JSON.stringify(state.seen)}，发送初始化指令`);
-    await initImu(state);
+    key = `hid-${hidCounter++}`;
+    hidKeys.set(device, key);
+    pad = createPad({
+      key, side: sideFromProductId(device.productId), name: device.productName, source: 'hid',
+      gyroLimitDps: HID_GYRO_LIMIT_DPS, accLimitG: HID_ACC_LIMIT_G,
+    });
+    Object.assign(pad, { device, seen: {}, reports: 0 });
+    device.addEventListener('inputreport', (e) => onHidReport(pad, e));
+    pad.card.querySelector('.re').hidden = false;
+    pad.card.querySelector('.re').addEventListener('click', () => initImu(pad));
+  }
+  log(`${pad.label} 已打开，等 1.5 秒看有没有 IMU 数据`);
+  await sleep(1500);
+  if (pad.reports > 0) {
+    log(`${pad.label} 已经在发 0x30 报告，只发一条查询指令`);
+    await sendSteps(pad, [[SUBCMD.DEVICE_INFO, []]]);
+  } else {
+    log(`${pad.label} 没收到 0x30 报告，收到过：${JSON.stringify(pad.seen)}，发送初始化指令`);
+    await initImu(pad);
   }
 }
 
-async function sendSteps(state, steps) {
+async function sendSteps(pad, steps) {
   for (const [id, args] of steps) {
     try {
-      await state.device.sendReport(OUTPUT_REPORT_SUBCMD, subcommandPayload(id, args));
-      log(`→ ${state.label} 发送 0x${hex(id)}`);
+      await pad.device.sendReport(OUTPUT_REPORT_SUBCMD, subcommandPayload(id, args));
+      log(`→ ${pad.label} 发送 0x${hex(id)}`);
     } catch (e) {
-      log(`✗ ${state.label} 发送 0x${hex(id)} 失败：${e.name} ${e.message}`);
+      log(`✗ ${pad.label} 发送 0x${hex(id)} 失败：${e.name} ${e.message}`);
     }
     await sleep(80);
   }
 }
 
-function initImu(state) {
-  const leds = (1 << Math.min(state.index + 1, 4)) - 1; // #1 亮 1 格，#2 亮 2 格
-  return sendSteps(state, [
+function initImu(pad) {
+  const leds = (1 << Math.min(pad.index + 1, 4)) - 1; // #1 亮 1 格，#2 亮 2 格
+  return sendSteps(pad, [
     [SUBCMD.DEVICE_INFO, []],
     [SUBCMD.SET_REPORT_MODE, [0x30]],
     [SUBCMD.ENABLE_IMU, [0x01]],
@@ -125,91 +262,78 @@ function initImu(state) {
   ]);
 }
 
-function onReport(state, event) {
+function onHidReport(pad, event) {
   const { reportId, data } = event;
-  if (!state.seen[reportId]) {
-    log(`${state.label} 首次收到报告 0x${hex(reportId)}（${data.byteLength} 字节）`);
-  }
-  state.seen[reportId] = (state.seen[reportId] || 0) + 1;
+  if (!pad.seen[reportId]) log(`${pad.label} 首次收到报告 0x${hex(reportId)}（${data.byteLength} 字节）`);
+  pad.seen[reportId] = (pad.seen[reportId] || 0) + 1;
   const report = parseInputReport(reportId, data);
   if (report.type === 'full') {
-    handleFull(state, report);
+    const now = performance.now();
+    pad.reports++;
+    pad.battery = report.battery;
+    report.samples.forEach((s, i) => {
+      // three samples, 5 ms apart, the last one is newest
+      ingest(pad, now - (2 - i) * 5,
+        [s[0] * ACC_G_PER_LSB, s[1] * ACC_G_PER_LSB, s[2] * ACC_G_PER_LSB],
+        [s[3] * GYRO_DPS_PER_LSB, s[4] * GYRO_DPS_PER_LSB, s[5] * GYRO_DPS_PER_LSB]);
+    });
   } else if (report.type === 'reply') {
     const ok = (report.ack & 0x80) !== 0;
-    log(`${state.label} 回复 0x${hex(report.subcmd)}：${ok ? 'ACK' : 'NACK'} 0x${hex(report.ack)}`);
+    log(`${pad.label} 回复 0x${hex(report.subcmd)}：${ok ? 'ACK' : 'NACK'} 0x${hex(report.ack)}`);
     if (ok && report.subcmd === SUBCMD.DEVICE_INFO) {
-      state.info = parseDeviceInfo(report.payload);
-      log(`${state.label} 设备信息`, state.info);
+      pad.info = parseDeviceInfo(report.payload);
+      log(`${pad.label} 设备信息`, pad.info);
     }
   }
 }
 
-function isSaturated(a, b, c) {
-  return Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) >= RAW_SATURATION;
-}
+// ---------------------------------------------------------------- UI
 
-function handleFull(state, report) {
-  const now = performance.now();
-  state.reports++;
-  state.rateWindow++;
-  state.battery = report.battery;
-  report.samples.forEach((s, i) => {
-    const t = now - (2 - i) * 5; // three samples, 5 ms apart, the last one is newest
-    const a = Math.hypot(s[0], s[1], s[2]) * ACC_G_PER_LSB;
-    const w = Math.hypot(s[3], s[4], s[5]) * GYRO_DPS_PER_LSB;
-    if (isSaturated(s[3], s[4], s[5])) state.satGyro++;
-    if (isSaturated(s[0], s[1], s[2])) state.satAcc++;
-    state.history.push([t, a, w]);
-    if (recording) {
-      recording.samples.push([+(t - recording.start).toFixed(1), state.index, report.timer, i, ...s]);
-    }
-  });
-  state.last = report.samples[2];
-  const cutoff = now - HISTORY_MS;
-  while (state.history.length && state.history[0][0] < cutoff) state.history.shift();
-}
-
-function createCard(state) {
+function createCard(pad) {
   const card = document.createElement('div');
   card.className = 'card';
   card.innerHTML = `
     <div class="row"><strong class="title"></strong><span class="badge"></span></div>
-    <pre class="nums">还没有 IMU 数据</pre>
+    <pre class="nums">还没有数据</pre>
     <canvas width="600" height="150"></canvas>
     <div class="legend"><span class="la">|a| 加速度 0–${CHART_MAX_G} g</span><span class="lw">|ω| 角速度 0–${CHART_MAX_DPS} °/s</span></div>
-    <button class="secondary re">重新初始化</button>`;
-  card.querySelector('.title').textContent = `${state.label} · ${state.device.productName}`;
-  card.querySelector('.re').addEventListener('click', () => initImu(state));
+    <div class="card-actions">
+      <button class="secondary re" hidden>重新初始化</button>
+      <button class="secondary buzz" hidden>震一下</button>
+    </div>`;
+  card.querySelector('.title').textContent = `${pad.label} · ${pad.name}`;
+  card.querySelector('.buzz').addEventListener('click', () => {
+    const ok = pad.rumble?.(200);
+    log(`${pad.label} 震动 ${ok ? '已发送' : '失败'}`);
+  });
   $('cards').append(card);
-  state.card = card;
-  state.ctx = card.querySelector('canvas').getContext('2d');
+  pad.card = card;
+  pad.ctx = card.querySelector('canvas').getContext('2d');
 }
 
-function dominantAxis(ag) {
+function dominantAxis(a) {
   let k = 0;
-  for (let i = 1; i < 3; i++) if (Math.abs(ag[i]) > Math.abs(ag[k])) k = i;
-  return `${ag[k] >= 0 ? '+' : '-'}${'XYZ'[k]}`;
+  for (let i = 1; i < 3; i++) if (Math.abs(a[i]) > Math.abs(a[k])) k = i;
+  return `${a[k] >= 0 ? '+' : '-'}${'XYZ'[k]}`;
 }
 
-function updateNums(state) {
-  state.card.querySelector('.badge').textContent = state.connected
-    ? `${state.rate} 包/秒 · 电量 ${state.battery ?? '?'}/8`
-    : '已断开';
-  const s = state.last;
+function updateNums(pad) {
+  pad.card.querySelector('.buzz').hidden = !pad.rumble;
+  const battery = pad.battery == null ? '' : ` · 电量 ${pad.battery}/8`;
+  pad.card.querySelector('.badge').textContent = pad.connected ? `${pad.rate} 采样/秒${battery}` : '已断开';
+  const s = pad.last;
   if (!s) return;
-  const ag = s.slice(0, 3).map((v) => v * ACC_G_PER_LSB);
-  const wd = s.slice(3).map((v) => v * GYRO_DPS_PER_LSB);
-  const aMag = Math.hypot(...ag);
-  const wMag = Math.hypot(...wd);
+  const aMag = Math.hypot(s[0], s[1], s[2]);
+  const wMag = Math.hypot(s[3], s[4], s[5]);
   const still = Math.abs(aMag - 1) < 0.15 && wMag < 30;
-  state.card.querySelector('.nums').textContent =
-    `加速度(g)   x${num(ag[0])} y${num(ag[1])} z${num(ag[2])}  |a| ${aMag.toFixed(2)}\n` +
-    `角速度(°/s) x${num(wd[0], 0)} y${num(wd[1], 0)} z${num(wd[2], 0)}  |ω| ${wMag.toFixed(0)}\n` +
-    `重力方向 ${still ? dominantAxis(ag) : '（在动）'}  爆表 陀螺仪 ${state.satGyro} · 加速度 ${state.satAcc}`;
+  pad.card.querySelector('.nums').textContent =
+    `加速度(g)   x${num(s[0])} y${num(s[1])} z${num(s[2])}  |a| ${aMag.toFixed(2)}\n` +
+    `角速度(°/s) x${num(s[3], 0)} y${num(s[4], 0)} z${num(s[5], 0)}  |ω| ${wMag.toFixed(0)}\n` +
+    `重力方向 ${still ? dominantAxis(s) : '（在动）'}  爆表 陀螺仪 ${pad.satGyro} · 加速度 ${pad.satAcc}`;
 }
 
-function drawChart(state, now) {
-  const ctx = state.ctx;
+function drawChart(pad, now) {
+  const ctx = pad.ctx;
   const { width: W, height: H } = ctx.canvas;
   ctx.clearRect(0, 0, W, H);
   ctx.strokeStyle = '#3a3a3a';
@@ -223,7 +347,7 @@ function drawChart(state, now) {
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    state.history.forEach((row, i) => {
+    pad.history.forEach((row, i) => {
       const x = W - ((now - row[0]) / HISTORY_MS) * W;
       const y = H - Math.min(row[col] / max, 1) * H;
       if (i) ctx.lineTo(x, y);
@@ -239,9 +363,9 @@ let lastText = 0;
 function frame(now) {
   const textDue = now - lastText > 100;
   if (textDue) lastText = now;
-  for (const state of joycons.values()) {
-    drawChart(state, now);
-    if (textDue) updateNums(state);
+  for (const pad of pads.values()) {
+    drawChart(pad, now);
+    if (textDue) updateNums(pad);
   }
   if (recording && textDue) {
     $('recInfo').textContent = `录制中 ${((now - recording.start) / 1000).toFixed(1)} 秒，${recording.samples.length} 个采样`;
@@ -249,19 +373,21 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+// ---------------------------------------------------------------- recording
+
 function startRecording() {
-  if (!joycons.size) {
+  if (!pads.size) {
     log('先连上手柄再录');
     return;
   }
   wakeLock();
   recording = { start: performance.now(), wall: new Date().toISOString(), samples: [] };
   recording.timer = setTimeout(stopRecording, MAX_RECORD_MS);
-  for (const state of joycons.values()) {
-    state.satGyro = 0;
-    state.satAcc = 0;
+  for (const pad of pads.values()) {
+    pad.satGyro = 0;
+    pad.satAcc = 0;
   }
-  $('rec').textContent = '停止并上传';
+  $('rec').textContent = '停止并保存';
   $('rec').classList.add('recording');
   $('summary').textContent = '';
   log('开始录制');
@@ -283,12 +409,12 @@ function summarize(samples, devices) {
     let fallStart = null;
     const falls = [];
     for (const r of rows) {
-      const a = Math.hypot(r[4], r[5], r[6]) * ACC_G_PER_LSB;
-      const w = Math.hypot(r[7], r[8], r[9]) * GYRO_DPS_PER_LSB;
+      const a = Math.hypot(r[2], r[3], r[4]);
+      const w = Math.hypot(r[5], r[6], r[7]);
       peakA = Math.max(peakA, a);
       peakW = Math.max(peakW, w);
-      if (isSaturated(r[7], r[8], r[9])) satG++;
-      if (isSaturated(r[4], r[5], r[6])) satA++;
+      if (Math.max(Math.abs(r[5]), Math.abs(r[6]), Math.abs(r[7])) >= dev.gyroLimitDps * SATURATION_RATIO) satG++;
+      if (Math.max(Math.abs(r[2]), Math.abs(r[3]), Math.abs(r[4])) >= dev.accLimitG * SATURATION_RATIO) satA++;
       if (a < FREE_FALL_G) {
         if (fallStart === null) fallStart = r[0];
       } else if (fallStart !== null) {
@@ -301,14 +427,14 @@ function summarize(samples, devices) {
     const item = {
       index: dev.index, side: dev.side, samples: rows.length,
       rateHz: span > 0 ? Math.round((rows.length - 1) / (span / 1000)) : 0,
-      peakAccG: +peakA.toFixed(2), peakGyroDps: Math.round(peakW),
+      peakAccG: round(peakA, 2), peakGyroDps: Math.round(peakW),
       gyroSaturated: satG, accSaturated: satA, freeFallMs: falls,
     };
     data.push(item);
     lines.push(
       `#${dev.index + 1} ${dev.side}：${item.samples} 个采样（约 ${item.rateHz} 个/秒）\n` +
       `  最大加速度 ${item.peakAccG} g，最大角速度 ${item.peakGyroDps} °/s\n` +
-      `  爆表：陀螺仪 ${satG} 次，加速度 ${satA} 次\n` +
+      `  爆表：陀螺仪 ${satG} 次，加速度 ${satA} 次（量程 ${Math.round(dev.gyroLimitDps)} °/s、${round(dev.accLimitG, 1)} g）\n` +
       `  失重（滞空）：${falls.length ? falls.map((ms) => `${ms} ms`).join('、') : '没检测到'}`);
   }
   return { data, text: lines.join('\n') };
@@ -321,44 +447,47 @@ async function stopRecording() {
   clearTimeout(rec.timer);
   $('rec').textContent = '开始录制';
   $('rec').classList.remove('recording');
-  const devices = [...joycons.values()].map((s) => ({
-    index: s.index, side: s.side, productName: s.device.productName, info: s.info,
+  const devices = [...pads.values()].map((p) => ({
+    index: p.index, side: p.side, name: p.name, source: p.source,
+    gyroLimitDps: p.gyroLimitDps, accLimitG: p.accLimitG,
+    info: p.info, nativeInfo: p.nativeInfo, eventCounts: p.eventCounts,
   }));
   const summary = summarize(rec.samples, devices);
   $('summary').textContent = summary.text;
-  const body = {
+  const body = JSON.stringify({
     meta: {
       created: rec.wall,
       durationMs: Math.round(performance.now() - rec.start),
       note: $('note').value,
       userAgent: navigator.userAgent,
-      accGPerLsb: ACC_G_PER_LSB,
-      gyroDpsPerLsb: GYRO_DPS_PER_LSB,
+      app: native ? JSON.parse(native.appVersion()) : null,
+      units: { acc: 'g', gyro: 'deg/s' },
       columns: COLUMNS,
       devices,
     },
     summary: summary.data,
     samples: rec.samples,
-  };
+  });
   try {
-    const res = await fetch('/api/rec', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const { name } = await res.json();
-    $('recInfo').textContent = `已上传 ${name}（${rec.samples.length} 个采样）`;
-    log(`录制已上传 ${name}`, summary.data);
+    let where;
+    if (native) {
+      where = native.saveRecording(body);
+    } else {
+      const res = await fetch('/api/rec', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      where = (await res.json()).name;
+    }
+    $('recInfo').textContent = `已保存（${rec.samples.length} 个采样）`;
+    log(`录制已保存 ${where}`, summary.data);
   } catch (e) {
-    $('recInfo').textContent = `上传失败：${e.message}`;
-    log(`录制上传失败：${e.message}`);
+    $('recInfo').textContent = `保存失败：${e.message}`;
+    log(`录制保存失败：${e.message}`);
   }
 }
 
 let screenLock = null;
 async function wakeLock() {
-  if (screenLock || !('wakeLock' in navigator)) return;
+  if (native || screenLock || !('wakeLock' in navigator)) return; // the app keeps the screen on itself
   try {
     screenLock = await navigator.wakeLock.request('screen');
     screenLock.addEventListener('release', () => { screenLock = null; });
@@ -367,45 +496,55 @@ async function wakeLock() {
   }
 }
 
-$('add').addEventListener('click', () => requestDevices([{ vendorId: NINTENDO_VID }]));
-$('addAny').addEventListener('click', () => requestDevices([]));
+// ---------------------------------------------------------------- start
+
 $('rec').addEventListener('click', () => (recording ? stopRecording() : startRecording()));
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && joycons.size) wakeLock();
-});
+log('页面加载', { ua: navigator.userAgent, secure: isSecureContext, hid: 'hid' in navigator, native: !!native });
 
-$('env').textContent = `安全上下文 ${isSecureContext ? '有' : '没有'} · WebHID ${'hid' in navigator ? '有' : '没有'}`;
-log('页面加载', { ua: navigator.userAgent, secure: isSecureContext, hid: 'hid' in navigator });
-
-if ('hid' in navigator) {
-  navigator.hid.addEventListener('connect', (e) => {
-    log(`系统通知设备接入：${e.device.productName}`);
-    if (joycons.has(e.device)) attach(e.device);
+if (native) {
+  const version = JSON.parse(native.appVersion());
+  $('env').textContent = `App ${version.name}（${version.code}）· 手柄在系统蓝牙里配对后自动出现`;
+  $('hidActions').hidden = true;
+  $('appActions').hidden = false;
+  $('checkUpdate').addEventListener('click', () => native.checkUpdate());
+  $('releases').addEventListener('click', () => native.openReleases());
+  syncNativePads(JSON.parse(native.pads()));
+} else {
+  $('env').textContent = `安全上下文 ${isSecureContext ? '有' : '没有'} · WebHID ${'hid' in navigator ? '有' : '没有'}`;
+  $('add').addEventListener('click', () => requestDevices([{ vendorId: NINTENDO_VID }]));
+  $('addAny').addEventListener('click', () => requestDevices([]));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && pads.size) wakeLock();
   });
-  navigator.hid.addEventListener('disconnect', (e) => {
-    const state = joycons.get(e.device);
-    if (state) {
-      state.connected = false;
-      log(`${state.label} 断开了`);
-    }
-  });
-  navigator.hid.getDevices().then(async (list) => {
-    log(`getDevices 返回 ${list.length} 个已授权设备`);
-    for (const device of list) await attach(device);
-  });
-}
-
-if (new URLSearchParams(location.search).has('fake')) {
-  const { FakeJoyCon } = await import('./lib/fake-joycon.js');
-  log('假手柄模式：用模拟数据代替真 Joy-Con');
-  attach(new FakeJoyCon('L'));
-  attach(new FakeJoyCon('R'));
+  if ('hid' in navigator) {
+    navigator.hid.addEventListener('connect', (e) => {
+      log(`系统通知设备接入：${e.device.productName}`);
+      if (hidKeys.has(e.device)) attachHid(e.device);
+    });
+    navigator.hid.addEventListener('disconnect', (e) => {
+      const pad = pads.get(hidKeys.get(e.device));
+      if (pad) {
+        pad.connected = false;
+        log(`${pad.label} 断开了`);
+      }
+    });
+    navigator.hid.getDevices().then(async (list) => {
+      log(`getDevices 返回 ${list.length} 个已授权设备`);
+      for (const device of list) await attachHid(device);
+    });
+  }
+  if (new URLSearchParams(location.search).has('fake')) {
+    const { FakeJoyCon } = await import('./lib/fake-joycon.js');
+    log('假手柄模式：用模拟数据代替真 Joy-Con');
+    attachHid(new FakeJoyCon('L'));
+    attachHid(new FakeJoyCon('R'));
+  }
 }
 
 setInterval(() => {
-  for (const state of joycons.values()) {
-    state.rate = state.rateWindow;
-    state.rateWindow = 0;
+  for (const pad of pads.values()) {
+    pad.rate = pad.rateWindow;
+    pad.rateWindow = 0;
   }
 }, 1000);
 requestAnimationFrame(frame);

@@ -31,6 +31,8 @@
   .badge { color: #aaa; font-size: 14px; }
   pre { margin: 0; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
   canvas { width: 100%; height: 120px; background: #111; border-radius: 8px; margin: 8px 0 4px; }
+  [hidden] { display: none !important; }
+  .card-actions { display: flex; gap: 8px; }
   .legend { display: flex; gap: 16px; font-size: 12px; margin-bottom: 8px; }
   .la { color: #e8a33d; }
   .lw { color: #5aa9e6; }
@@ -41,9 +43,13 @@
 <body>
   <h1>Joy-Con 传感器测试</h1>
   <p id="env"></p>
-  <div class="actions">
+  <div class="actions" id="hidActions">
     <button id="add">添加手柄</button>
     <button id="addAny" class="secondary">列出全部 HID 设备</button>
+  </div>
+  <div class="actions" id="appActions" hidden>
+    <button id="checkUpdate" class="secondary">检查更新</button>
+    <button id="releases" class="secondary">发布页</button>
   </div>
   <div id="cards"></div>
   <div class="rec">
