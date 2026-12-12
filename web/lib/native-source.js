@@ -34,7 +34,8 @@ export function connectNative(native, { onPads, onSample }) {
     return sensorMs + clock.offset;
   };
 
-  window.JoyConNativeEvents = {
+  // Other modules (AI 解签) add their own handlers to the same object.
+  window.JoyConNativeEvents = Object.assign(window.JoyConNativeEvents ?? {}, {
     onPads(list) {
       onPads(list.map(describePad));
     },
@@ -55,6 +56,6 @@ export function connectNative(native, { onPads, onSample }) {
         }
       }
     },
-  };
+  });
   onPads(JSON.parse(native.pads()).map(describePad));
 }

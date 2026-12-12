@@ -3,6 +3,9 @@ import { ThrowJudge, RESULT_TEXT, FACE } from './lib/jiaobei.js';
 import { connectNative } from './lib/native-source.js';
 import { connectReplay } from './lib/replay-source.js';
 import { qianFor } from './lib/qian.js';
+import {
+  loadAiConfig, saveAiConfig, aiReady, listModels, qianMessages, interpretQian,
+} from './lib/ai.js';
 
 const native = window.JoyConNative ?? null;
 const params = new URLSearchParams(location.search);
@@ -29,6 +32,8 @@ let replay = null;
 let flash = null; // temporary prompt {text, until}
 let resultAt = 0;
 let qianTimer = null;
+let shownQian = null;
+let asking = null; // token of the AI request in flight
 
 function log(msg) {
   native?.log(msg);
@@ -45,6 +50,7 @@ function onEvent(e) {
       mode = 'airborne';
       hideResult();
       hideQian();
+      asking = null;
       break;
     case 'incomplete':
       mode = 'live';
@@ -386,7 +392,10 @@ function loadRound() {
 
 function addToRound(result) {
   let round = loadRound();
-  if (round.results.length >= ROUND_SIZE) round = { number: round.number + 1, results: [] };
+  if (round.results.length >= ROUND_SIZE) {
+    round = { number: round.number + 1, results: [] };
+    $('question').value = '';
+  }
   round.results.push(result);
   localStorage.setItem(ROUND_KEY, JSON.stringify(round));
 }
@@ -426,15 +435,173 @@ function showQian(qian) {
     return div;
   }));
   $('qianMeaning').textContent = qian.meaning;
+  shownQian = qian;
+  renderAiAnswer();
   $('qian').hidden = false;
+  $('ask').hidden = false;
 }
 
 function hideQian() {
   clearTimeout(qianTimer);
+  shownQian = null;
   $('qian').hidden = true;
+  $('ask').hidden = true;
 }
 
-$('qian').addEventListener('click', hideQian);
+$('qianClose').addEventListener('click', hideQian);
+
+// ---------------------------------------------------------------- AI 解签
+
+// Minimal rendering for the model's answer: paragraphs per line, **bold**, leading #s dropped.
+function renderAnswer(text) {
+  return text.split('\n').map((line) => line.replace(/^#+\s*/, '').trim()).filter(Boolean).map((line) => {
+    const p = document.createElement('p');
+    line.split(/(\*\*[^*]+\*\*)/).forEach((part) => {
+      if (/^\*\*[^*]+\*\*$/.test(part)) {
+        const strong = document.createElement('strong');
+        strong.textContent = part.slice(2, -2);
+        p.append(strong);
+      } else if (part) {
+        p.append(part.replace(/\*\*/g, ''));
+      }
+    });
+    return p;
+  });
+}
+
+function renderAiAnswer() {
+  const { ai } = loadRound();
+  const box = $('qianAi');
+  $('qian').classList.toggle('has-ai', Boolean(ai));
+  box.hidden = !ai;
+  if (!ai) return;
+  const question = document.createElement('div');
+  question.className = 'question';
+  question.textContent = `问：${ai.question.trim() || '（没有具体问题，看整体）'}`;
+  const body = [];
+  if (ai.error) {
+    const p = document.createElement('p');
+    p.className = 'error';
+    p.textContent = ai.error;
+    body.push(p);
+  } else if (!ai.answer) {
+    const p = document.createElement('p');
+    p.textContent = '正在解签…';
+    body.push(p);
+  } else {
+    body.push(...renderAnswer(ai.answer));
+  }
+  box.replaceChildren(question, ...body);
+}
+
+// Answers belong to the round they were asked in; a new round starts without one.
+function setRoundAi(roundNumber, ai) {
+  const round = loadRound();
+  if (round.number !== roundNumber || round.results.length !== ROUND_SIZE) return;
+  round.ai = ai;
+  localStorage.setItem(ROUND_KEY, JSON.stringify(round));
+  if (!shownQian) return;
+  const card = $('qian');
+  const nearBottom = card.scrollHeight - card.scrollTop - card.clientHeight < 40;
+  renderAiAnswer();
+  if (nearBottom) card.scrollTop = card.scrollHeight;
+}
+
+async function askQian(event) {
+  event.preventDefault();
+  if (!shownQian || asking) return;
+  const config = loadAiConfig();
+  if (!aiReady(config)) {
+    openAiSettings('先填好接口地址、Key 和模型，保存后再点解签');
+    return;
+  }
+  const round = loadRound();
+  const question = $('question').value;
+  const throws = round.results.map((r) => RESULT_TEXT[r].name).join('、');
+  const token = {};
+  asking = token;
+  $('askBtn').disabled = true;
+  $('question').blur();
+  setRoundAi(round.number, { question, answer: '' });
+  try {
+    await interpretQian(config, qianMessages(shownQian, throws, question), (text) => {
+      if (asking === token) setRoundAi(round.number, { question, answer: text });
+    });
+  } catch (err) {
+    if (asking === token) setRoundAi(round.number, { question, answer: '', error: err.message });
+    log(`AI 解签失败：${err.message}`);
+  } finally {
+    if (asking === token) asking = null;
+    $('askBtn').disabled = false;
+  }
+}
+
+$('ask').addEventListener('submit', askQian);
+
+function setAiStatus(text, error = false) {
+  $('aiStatus').textContent = text;
+  $('aiStatus').classList.toggle('error', error);
+}
+
+function openAiSettings(status = '') {
+  const config = loadAiConfig();
+  $('aiUrl').value = config.url;
+  $('aiKey').value = config.key;
+  $('aiKey').type = 'password';
+  $('aiKeyToggle').textContent = '显示';
+  $('aiModel').value = config.model;
+  $('aiModelList').hidden = true;
+  setAiStatus(status, Boolean(status));
+  $('aiSheet').hidden = false;
+}
+
+function closeAiSettings() {
+  $('aiSheet').hidden = true;
+}
+
+$('aiSettingsBtn').addEventListener('click', () => openAiSettings());
+$('aiCancel').addEventListener('click', closeAiSettings);
+$('aiSheet').addEventListener('click', (e) => {
+  if (e.target === $('aiSheet')) closeAiSettings();
+});
+$('aiKeyToggle').addEventListener('click', () => {
+  const show = $('aiKey').type === 'password';
+  $('aiKey').type = show ? 'text' : 'password';
+  $('aiKeyToggle').textContent = show ? '隐藏' : '显示';
+});
+$('aiFetch').addEventListener('click', async () => {
+  const config = { url: $('aiUrl').value.trim(), key: $('aiKey').value.trim() };
+  if (!config.url || !config.key) {
+    setAiStatus('先填接口地址和 Key', true);
+    return;
+  }
+  $('aiFetch').disabled = true;
+  setAiStatus('正在拉取模型…');
+  try {
+    const models = await listModels(config);
+    if (!models.length) throw new Error('接口没有列出模型，可以直接填写模型名');
+    const select = $('aiModelList');
+    const current = $('aiModel').value.trim();
+    const placeholder = new Option(`选择模型（共 ${models.length} 个）`, '');
+    select.replaceChildren(placeholder, ...models.map((m) => new Option(m, m, false, m === current)));
+    select.hidden = false;
+    setAiStatus(`拉取到 ${models.length} 个模型`);
+  } catch (err) {
+    setAiStatus(err.message, true);
+  } finally {
+    $('aiFetch').disabled = false;
+  }
+});
+$('aiModelList').addEventListener('change', () => {
+  if ($('aiModelList').value) $('aiModel').value = $('aiModelList').value;
+});
+$('aiForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveAiConfig({ url: $('aiUrl').value.trim(), key: $('aiKey').value.trim(), model: $('aiModel').value.trim() });
+  closeAiSettings();
+  flashPrompt(aiReady(loadAiConfig()) ? 'AI 解签设置已保存' : '已保存，但接口地址、Key、模型还没填全');
+  updateUi();
+});
 $('roundSummary').addEventListener('click', () => showQian(qianFor(loadRound().results)));
 
 function updateUi() {

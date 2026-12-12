@@ -5,11 +5,13 @@ Serves web/ and stores what the phone sends back:
   POST /api/log  -> appended to logs/probe.log
   POST /api/rec  -> saved as recordings/rec-<time>.json
   GET /fixtures/<name> -> tests/fixtures/<name>
+  /mock-ai/v1/models, /mock-ai/v1/chat/completions -> a fake OpenAI-compatible API (streams a canned answer)
 
 Binds 127.0.0.1 only; the phone reaches it through `adb reverse`.
 """
 import argparse
 import json
+import time
 from datetime import datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +33,32 @@ class Handler(SimpleHTTPRequestHandler):
             return str(FIXTURES / name)
         return super().translate_path(path)
 
+    def do_GET(self):
+        if self.path.startswith("/mock-ai/v1/models"):
+            if self.headers.get("Authorization") != "Bearer test-key":
+                self._json({"error": {"message": "bad key"}}, status=401)
+                return
+            self._json({"object": "list", "data": [{"id": "mock-fast"}, {"id": "mock-slow"}]})
+            return
+        super().do_GET()
+
+    def mock_chat(self, data):
+        model = data.get("model")
+        answer = (
+            "**典故**\n苏小妹出题考新郎秦少游（这是模拟接口的回答，模型 %s）。\n"
+            "**签意**\n两人有意却未成，心意相通，缘分天定。\n"
+            "**解答**\n你问的事会有波折，但能成。" % model
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for i in range(0, len(answer), 6):
+            chunk = {"choices": [{"delta": {"content": answer[i:i + 6]}}]}
+            self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode())
+            self.wfile.flush()
+            time.sleep(0.03)
+        self.wfile.write(b"data: [DONE]\n\n")
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -47,6 +75,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(400, "bad json")
             return
         now = datetime.now()
+        if self.path.startswith("/mock-ai/v1/chat/completions"):
+            self.mock_chat(data)
+            return
         if self.path == "/api/log":
             LOGS.mkdir(exist_ok=True)
             with open(LOGS / "probe.log", "a", encoding="utf-8") as f:
@@ -61,9 +92,9 @@ class Handler(SimpleHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def _json(self, obj):
+    def _json(self, obj, status=200):
         payload = json.dumps(obj).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

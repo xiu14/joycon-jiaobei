@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var sensors: JoyConSensors
     private lateinit var updates: UpdateManager
+    private lateinit var http: HttpBridge
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,7 +68,9 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply {
             addView(webView)
             setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
+                )
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 WindowInsets.CONSUMED
             }
@@ -76,6 +79,7 @@ class MainActivity : Activity() {
 
         sensors = JoyConSensors(this) { js -> main.post { webView.evaluateJavascript(js, null) } }
         updates = UpdateManager(this)
+        http = HttpBridge { js -> main.post { webView.evaluateJavascript("window.JoyConNativeEvents&&$js", null) } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
         }
@@ -196,6 +200,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun rumble(deviceId: Int, ms: Int): Boolean = sensors.rumble(deviceId, ms)
+
+        /** AI 解签 requests; the answer arrives through JoyConNativeEvents.onHttpLine / onHttpEnd. */
+        @JavascriptInterface
+        fun http(id: String, method: String, url: String, headersJson: String, body: String, stream: Boolean) {
+            this@MainActivity.http.request(id, method, url, headersJson, body, stream)
+        }
 
         /** Saves a recording to the app's external files dir (readable with adb pull); returns the path. */
         @JavascriptInterface

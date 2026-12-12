@@ -2,7 +2,7 @@
 
 用一对 Switch 1 Joy-Con 当筊杯，在手机上掷筊、看轨迹。
 
-0.2.0 起能真正掷筊：拿起两只 Joy-Con 扔到床上，自动识别扔掷和落地，判圣杯、笑杯、阴杯（立着算立筊），同时回放两片筊杯的飞行和翻滚（「再看一遍」是慢动作）。底部按回合记录，每回合三次，第四次开始新回合。每回合三次的结果按顺序对应潮汕福德正神签（27 签，有立杯为第廿八签），第三次回放完弹出签卡：签号、吉凶、签名、签诗、解释。「再看一遍」「清空记录」「传感器测试」「检查更新」「发布页」都在右上角的齿轮菜单里。
+0.2.0 起能真正掷筊：拿起两只 Joy-Con 扔到床上，自动识别扔掷和落地，判圣杯、笑杯、阴杯（立着算立筊），同时回放两片筊杯的飞行和翻滚（「再看一遍」是慢动作）。底部按回合记录，每回合三次，第四次开始新回合。每回合三次的结果按顺序对应潮汕福德正神签（27 签，有立杯为第廿八签），第三次回放完弹出签卡：签号、吉凶、签名、签诗、解释。签卡出现后底部可以输入问题点「解签」，由 AI 结合签文解读；接口在齿轮菜单的「AI 解签设置」里填（OpenAI 兼容的地址、Key，可拉取模型列表）。「再看一遍」「清空记录」「传感器测试」「检查更新」「发布页」都在右上角的齿轮菜单里。
 
 ## 结构
 
@@ -10,6 +10,7 @@
   - `web/game.html`、`web/game.js`：掷筊界面，Three.js 画场景和回放
   - `web/lib/jiaobei.js`：扔掷识别和判定（每只手柄的姿态、陀螺仪零偏、失重、落地；两只配对出结果、生成回放轨迹）
   - `web/lib/qian.js`：潮汕福德正神签 28 签（来源见文件开头）
+  - `web/lib/ai.js`：AI 解签（OpenAI 兼容接口，配置存 localStorage；App 里请求走原生 `HttpBridge.kt`，避开 WebView 的跨域限制）
   - `web/lib/quat.js`：四元数小工具
   - `web/lib/native-source.js`：App 里的数据来源（`window.JoyConNative`，单位换算和时间对齐）
   - `web/lib/replay-source.js`：把录制文件当数据来源实时播放，`game.html?replay=<录制地址>`
@@ -43,7 +44,7 @@
 
 ## App 和页面之间的接口
 
-`window.JoyConNative`（Kotlin `MainActivity.Bridge`）：`pads()`、`log(msg)`、`appVersion()`、`checkUpdate()`、`openReleases()`、`rumble(id, ms)`、`saveRecording(json)`。
+`window.JoyConNative`（Kotlin `MainActivity.Bridge`）：`pads()`、`log(msg)`、`appVersion()`、`checkUpdate()`、`openReleases()`、`rumble(id, ms)`、`saveRecording(json)`、`http(id, method, url, headersJson, body, stream)`（只允许 https，结果经 `onHttpLine` / `onHttpEnd` 回调）。
 
 原生层调用页面的 `window.JoyConNativeEvents`：
 - `onPads([{id, side, name, accMaxRange, gyroMaxRange, hasRumble}])`：手柄接入或断开
@@ -86,4 +87,4 @@ adb -s 127.0.0.1:15557 shell rm /data/local/tmp/jiaobei.apk
 python3 server/serve.py        # 只监听 127.0.0.1:8787
 ```
 
-先跑一次 `bash scripts/fetch-three.sh`。打开 `http://127.0.0.1:8787/game.html?replay=/fixtures/x8-throw-sheng.json` 用真实录制调游戏页；`probe.html?fake` 用模拟手柄调测试页，电脑上的 Chrome 也能通过 WebHID 连真 Joy-Con。页面日志写到 `logs/probe.log`，录制存到 `recordings/`。
+先跑一次 `bash scripts/fetch-three.sh`。打开 `http://127.0.0.1:8787/game.html?replay=/fixtures/x8-throw-sheng.json` 用真实录制调游戏页；AI 解签可以用本地模拟接口 `http://127.0.0.1:8787/mock-ai/v1`（Key 填 `test-key`）；`probe.html?fake` 用模拟手柄调测试页，电脑上的 Chrome 也能通过 WebHID 连真 Joy-Con。页面日志写到 `logs/probe.log`，录制存到 `recordings/`。
