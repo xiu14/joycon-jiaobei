@@ -10,7 +10,9 @@ const $ = (id) => document.getElementById(id);
 const SIDES = ['L', 'R'];
 const FACE_TEXT = { flat: '平面朝上', round: '凸面朝上', edge: '立着' };
 const HISTORY_KEY = 'jiaobei-history';
-const REPLAY_SPEED = 0.45;
+const SLOW_REPLAY_SPEED = 0.45; // 「再看一遍」
+const LAND_TAIL_MS = 400; // the automatic replay stops this long after the later landing
+const PICKUP_GRACE_MS = 1200; // blocks still wobble on a mattress right after landing
 const REPLAY_HOLD_MS = 500;
 const PICKUP_DPS = 80;
 
@@ -22,6 +24,7 @@ let mode = 'live'; // live | airborne | replay | result
 let lastResult = null;
 let replay = null;
 let flash = null; // temporary prompt {text, until}
+let resultAt = 0;
 
 function log(msg) {
   native?.log(msg);
@@ -51,8 +54,10 @@ function onEvent(e) {
     case 'result':
       log(`结果 ${e.result} ${JSON.stringify(e.faces)}`);
       lastResult = e;
+      resultAt = performance.now();
       addHistory(e.result);
-      startReplay(e);
+      showResult(e);
+      startReplay(e, 1);
       $('replayBtn').disabled = false;
       break;
     default:
@@ -209,10 +214,12 @@ function jitter(seed, k) {
   return x - Math.floor(x);
 }
 
-function startReplay(event) {
+// Plays the throw back. Right after a result it runs at normal speed and stops shortly
+// after landing; 「再看一遍」 plays it in slow motion.
+function startReplay(event, speed) {
   const { episode } = event;
   const seed = Math.round(episode.start);
-  replay = { event, startedAt: performance.now(), plans: {} };
+  replay = { event, speed, startedAt: performance.now(), plans: {} };
   for (const side of SIDES) {
     const track = episode.tracks[side];
     if (!track) continue;
@@ -228,9 +235,10 @@ function startReplay(event) {
     };
     blocks[side].points = [];
   }
-  replay.duration = (episode.end - episode.start) / REPLAY_SPEED + REPLAY_HOLD_MS;
+  const lastLanding = Math.max(...Object.values(replay.plans).map((plan) => plan.landAt));
+  const end = Math.min(episode.end, lastLanding + LAND_TAIL_MS);
+  replay.duration = (end - episode.start) / speed + REPLAY_HOLD_MS;
   mode = 'replay';
-  hideResult();
   updateUi();
 }
 
@@ -282,7 +290,7 @@ function updateTrail(block, pos) {
 
 function renderReplay(now) {
   const elapsed = now - replay.startedAt;
-  const t = replay.event.episode.start + elapsed * REPLAY_SPEED;
+  const t = replay.event.episode.start + elapsed * replay.speed;
   for (const side of SIDES) {
     const plan = replay.plans[side];
     if (!plan) continue;
@@ -295,7 +303,6 @@ function renderReplay(now) {
   }
   if (elapsed >= replay.duration) {
     mode = 'result';
-    showResult(replay.event);
     updateUi();
   }
 }
@@ -324,8 +331,8 @@ function pickedUp() {
 function frame(now) {
   resize();
   if (mode === 'replay') renderReplay(now);
-  else if (mode === 'result') {
-    if (pickedUp()) {
+  if (mode === 'replay' || mode === 'result') {
+    if (now - resultAt > PICKUP_GRACE_MS && pickedUp()) {
       mode = 'live';
       hideResult();
       for (const side of SIDES) {
@@ -334,7 +341,9 @@ function frame(now) {
       }
       updateUi();
     }
-  } else renderLive();
+  } else {
+    renderLive();
+  }
   if (flash && now > flash.until) {
     flash = null;
     updateUi();
@@ -368,8 +377,8 @@ function promptText() {
   if (missing.length === 2) return '在系统蓝牙里连上两只 Joy-Con（L 和 R）';
   if (missing.length) return `还差 ${missing[0]} 手柄，在系统蓝牙里连上它`;
   if (mode === 'airborne') return '掷出！';
-  if (mode === 'replay') return '慢动作回放…';
-  if (mode === 'result') return '再拿起两只 Joy-Con，就能开始下一次';
+  if (mode === 'replay' && replay.speed < 1) return '慢动作回放…';
+  if (mode === 'replay' || mode === 'result') return '再拿起两只 Joy-Con，就能开始下一次';
   if (!judge.ready) return '两只 Joy-Con 平放别动，正在校准…';
   return '拿起两只 Joy-Con，默念你的问题，一起扔到床上';
 }
@@ -413,7 +422,11 @@ function updateUi() {
 }
 
 $('replayBtn').addEventListener('click', () => {
-  if (lastResult && mode !== 'airborne') startReplay(lastResult);
+  if (lastResult && mode !== 'airborne') {
+    resultAt = performance.now();
+    showResult(lastResult);
+    startReplay(lastResult, SLOW_REPLAY_SPEED);
+  }
 });
 $('clearBtn').addEventListener('click', () => {
   localStorage.removeItem(HISTORY_KEY);
