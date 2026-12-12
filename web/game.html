@@ -52,12 +52,18 @@
   .result .note { color: var(--muted); font-size: 14px; margin-top: 4px; }
   .panel { padding: 12px 16px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   #prompt { margin: 0 0 10px; font-size: 17px; min-height: 1.5em; }
-  #streak { color: var(--gold); font-size: 14px; min-height: 1.5em; margin: 0 0 8px; }
-  .history { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; min-height: 28px; }
-  .history span {
-    font-size: 13px; padding: 2px 8px; border-radius: 6px; background: var(--bg); color: var(--muted);
+  .round { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  #roundLabel { color: var(--muted); font-size: 14px; white-space: nowrap; }
+  .slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; flex: 1; }
+  .slot {
+    text-align: center; padding: 6px 0; border-radius: 8px; background: var(--bg);
+    font: 600 16px/1.4 "Noto Serif SC", "Songti SC", serif; color: var(--text);
   }
-  .history span.sheng { color: var(--gold); }
+  .slot.empty { font: 13px/1.85 system-ui, sans-serif; color: #5f5047; border: 1px dashed var(--line); background: none; }
+  .slot.sheng { color: var(--gold); }
+  .slot.yin { color: #8fa3b8; }
+  .slot.li { color: var(--red); }
+  #roundSummary { color: var(--gold); font-size: 14px; min-height: 1.5em; margin: 0 0 10px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   button, a.button {
     font: inherit; font-size: 15px; padding: 9px 14px; border: 0; border-radius: 10px;
@@ -85,8 +91,11 @@
   </div>
   <div class="panel">
     <p id="prompt"></p>
-    <p id="streak"></p>
-    <div class="history" id="history"></div>
+    <div class="round">
+      <span id="roundLabel"></span>
+      <div class="slots" id="roundSlots"></div>
+    </div>
+    <p id="roundSummary"></p>
     <div class="actions">
       <button id="replayBtn" disabled>再看一遍</button>
       <button id="clearBtn">清空记录</button>

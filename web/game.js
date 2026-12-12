@@ -9,7 +9,9 @@ const $ = (id) => document.getElementById(id);
 
 const SIDES = ['L', 'R'];
 const FACE_TEXT = { flat: '平面朝上', round: '凸面朝上', edge: '立着' };
-const HISTORY_KEY = 'jiaobei-history';
+const ROUND_KEY = 'jiaobei-round';
+const ROUND_SIZE = 3;
+localStorage.removeItem('jiaobei-history'); // 0.2.0 kept a flat list
 const SLOW_REPLAY_SPEED = 0.45; // 「再看一遍」
 const LAND_TAIL_MS = 400; // the automatic replay stops this long after the later landing
 const PICKUP_GRACE_MS = 1200; // blocks still wobble on a mattress right after landing
@@ -55,7 +57,7 @@ function onEvent(e) {
       log(`结果 ${e.result} ${JSON.stringify(e.faces)}`);
       lastResult = e;
       resultAt = performance.now();
-      addHistory(e.result);
+      addToRound(e.result);
       showResult(e);
       startReplay(e, 1);
       $('replayBtn').disabled = false;
@@ -360,32 +362,40 @@ function promptText() {
   return '拿起两只 Joy-Con，默念你的问题，一起扔到床上';
 }
 
-function loadHistory() {
+// The bottom shows one round of three throws; the fourth throw starts a new round.
+function loadRound() {
   try {
-    return JSON.parse(localStorage.getItem(HISTORY_KEY)) ?? [];
+    const round = JSON.parse(localStorage.getItem(ROUND_KEY));
+    if (round && Number.isInteger(round.number) && Array.isArray(round.results)) return round;
   } catch {
-    return [];
+    // fall through to a fresh round
   }
+  return { number: 1, results: [] };
 }
 
-function addHistory(result) {
-  const history = loadHistory();
-  history.push({ t: Date.now(), result });
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-50)));
+function addToRound(result) {
+  let round = loadRound();
+  if (round.results.length >= ROUND_SIZE) round = { number: round.number + 1, results: [] };
+  round.results.push(result);
+  localStorage.setItem(ROUND_KEY, JSON.stringify(round));
 }
 
-function renderHistory() {
-  const history = loadHistory();
-  const box = $('history');
-  box.replaceChildren(...history.slice(-12).reverse().map((h) => {
-    const span = document.createElement('span');
-    span.className = h.result;
-    span.textContent = RESULT_TEXT[h.result].name;
-    return span;
+function renderRound() {
+  const round = loadRound();
+  $('roundLabel').textContent = `第 ${round.number} 回合`;
+  $('roundSlots').replaceChildren(...Array.from({ length: ROUND_SIZE }, (_, i) => {
+    const slot = document.createElement('span');
+    const result = round.results[i];
+    slot.className = result ? `slot ${result}` : 'slot empty';
+    slot.textContent = result ? RESULT_TEXT[result].name : `第 ${i + 1} 次`;
+    return slot;
   }));
-  let streak = 0;
-  for (let i = history.length - 1; i >= 0 && history[i].result === 'sheng'; i--) streak++;
-  $('streak').textContent = streak >= 3 ? `连续 ${streak} 个圣杯，三圣杯成` : streak > 0 ? `连续 ${streak} 个圣杯` : '';
+  let summary = '';
+  if (round.results.length === ROUND_SIZE) {
+    const sheng = round.results.filter((r) => r === 'sheng').length;
+    summary = sheng === ROUND_SIZE ? '三圣杯，神明应允' : `本回合 ${sheng} 个圣杯，再扔开始新回合`;
+  }
+  $('roundSummary').textContent = summary;
 }
 
 function updateUi() {
@@ -395,7 +405,7 @@ function updateUi() {
     chip.classList.toggle('calibrating', connected.has(side) && !judge.isCalibrated(side));
   }
   $('prompt').textContent = promptText();
-  renderHistory();
+  renderRound();
 }
 
 $('replayBtn').addEventListener('click', () => {
@@ -406,7 +416,7 @@ $('replayBtn').addEventListener('click', () => {
   }
 });
 $('clearBtn').addEventListener('click', () => {
-  localStorage.removeItem(HISTORY_KEY);
+  localStorage.removeItem(ROUND_KEY);
   updateUi();
 });
 
