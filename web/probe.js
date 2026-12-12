@@ -17,6 +17,7 @@ const num = (v, digits = 2) => (Number(v.toFixed(digits)) || 0).toFixed(digits).
 const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
 
 const STANDARD_GRAVITY = 9.80665;
+const RAD_TO_DEG = 180 / Math.PI;
 const HISTORY_MS = 3000;
 const CHART_MAX_G = 4;
 const CHART_MAX_DPS = 2400;
@@ -24,7 +25,8 @@ const FREE_FALL_G = 0.3;
 const FREE_FALL_MIN_MS = 50;
 const SATURATION_RATIO = 0.98;
 const MAX_RECORD_MS = 60000;
-const COLUMNS = ['tMs', 'dev', 'ax', 'ay', 'az', 'gx', 'gy', 'gz'];
+// sensorMs: the controller's own timestamp (native source only), for checking timing later.
+const COLUMNS = ['tMs', 'dev', 'ax', 'ay', 'az', 'gx', 'gy', 'gz', 'sensorMs'];
 const HID_GYRO_LIMIT_DPS = 32767 * GYRO_DPS_PER_LSB;
 const HID_ACC_LIMIT_G = 32767 * ACC_G_PER_LSB;
 
@@ -64,7 +66,7 @@ function createPad({ key, side, name, source, gyroLimitDps, accLimitG }) {
   return pad;
 }
 
-function ingest(pad, t, a, g) {
+function ingest(pad, t, a, g, sensorMs = null) {
   pad.rateWindow++;
   const aMag = Math.hypot(a[0], a[1], a[2]);
   const wMag = Math.hypot(g[0], g[1], g[2]);
@@ -77,6 +79,7 @@ function ingest(pad, t, a, g) {
       round(t - recording.start, 1), pad.index,
       round(a[0], 4), round(a[1], 4), round(a[2], 4),
       round(g[0], 2), round(g[1], 2), round(g[2], 2),
+      sensorMs === null ? null : round(sensorMs, 3),
     ]);
   }
   const cutoff = t - HISTORY_MS;
@@ -92,19 +95,16 @@ function syncNativePads(list) {
     present.add(key);
     let pad = pads.get(key);
     if (!pad) {
-      // Android normally reports m/s² and rad/s, but input-device sensors may pass the
-      // kernel's units (g and °/s) straight through. maxRange tells which one we got.
-      const accScale = info.accMaxRange > 20 ? 1 / STANDARD_GRAVITY : 1;
-      const gyroScale = info.gyroMaxRange > 50 ? 1 : 180 / Math.PI;
+      // Android's input-device sensors deliver m/s² and rad/s (SensorInputMapper converts the
+      // kernel's g and °/s), but Sensor.maximumRange still reports the kernel ranges (7 g, 2299 °/s).
       pad = createPad({
         key, side: info.side, name: info.name, source: 'native',
-        gyroLimitDps: info.gyroMaxRange * gyroScale,
-        accLimitG: info.accMaxRange * accScale,
+        gyroLimitDps: info.gyroMaxRange > 50 ? info.gyroMaxRange : info.gyroMaxRange * RAD_TO_DEG,
+        accLimitG: info.accMaxRange < 20 ? info.accMaxRange : info.accMaxRange / STANDARD_GRAVITY,
       });
-      Object.assign(pad, { nativeId: info.id, accScale, gyroScale, unitChecked: false, nativeInfo: info });
+      Object.assign(pad, { nativeId: info.id, nativeInfo: info, clockOffset: null, lastSensorMs: null, restChecked: false });
       if (info.hasRumble) pad.rumble = (ms) => native.rumble(info.id, ms);
       log(`${pad.label} 接入：${info.name}`, info);
-      log(`${pad.label} 单位：加速度按 ${accScale === 1 ? 'g' : 'm/s²'}，角速度按 ${gyroScale === 1 ? '°/s' : 'rad/s'} 换算`);
     } else if (!pad.connected) {
       pad.connected = true;
       log(`${pad.label} 重新接入`);
@@ -118,24 +118,23 @@ function syncNativePads(list) {
   }
 }
 
-// If the guess from maxRange was wrong, a resting pad reads ~9.8 instead of ~1 (or the reverse).
-function checkNativeUnits(pad, a, g) {
-  if (pad.unitChecked) return;
-  const aMag = Math.hypot(a[0], a[1], a[2]);
-  const wMag = Math.hypot(g[0], g[1], g[2]);
-  if (wMag > 20) return;
-  pad.unitChecked = true;
-  if (aMag > 8 && aMag < 12) {
-    pad.accScale /= STANDARD_GRAVITY;
-    pad.accLimitG /= STANDARD_GRAVITY;
-    log(`${pad.label} 静止时 |a|=${aMag.toFixed(2)}，加速度改按 m/s² 换算`);
-  } else if (aMag > 0.05 && aMag < 0.15) {
-    pad.accScale *= STANDARD_GRAVITY;
-    pad.accLimitG *= STANDARD_GRAVITY;
-    log(`${pad.label} 静止时 |a|=${aMag.toFixed(2)}，加速度改按 g 换算`);
-  } else {
-    log(`${pad.label} 静止时 |a|=${aMag.toFixed(2)} g，单位正常`);
-  }
+// Sensor timestamps come from the controller's own clock (hid-nintendo spreads the three
+// samples of each Bluetooth report across the gap since the previous one), not from
+// elapsedRealtime. Map them onto performance.now() with the smallest observed delay,
+// which keeps the controller's spacing and never moves a sample into the future.
+function sensorToPageTime(pad, sensorMs, arrivedAt) {
+  if (pad.lastSensorMs !== null && sensorMs < pad.lastSensorMs - 1000) pad.clockOffset = null; // clock reset
+  pad.lastSensorMs = sensorMs;
+  const offset = arrivedAt - sensorMs;
+  if (pad.clockOffset === null || offset < pad.clockOffset) pad.clockOffset = offset;
+  return sensorMs + pad.clockOffset;
+}
+
+function logRestGravity(pad, a, g) {
+  if (pad.restChecked) return;
+  if (Math.hypot(g[0], g[1], g[2]) > 5) return;
+  pad.restChecked = true;
+  log(`${pad.label} 静止时 |a|=${Math.hypot(a[0], a[1], a[2]).toFixed(3)} g（应接近 1）`);
 }
 
 window.JoyConNativeEvents = {
@@ -146,18 +145,14 @@ window.JoyConNativeEvents = {
     const now = performance.now();
     for (const p of batch.pads) {
       const pad = pads.get(`native-${p.id}`);
-      if (!pad || !p.s.length) continue;
+      if (!pad) continue;
       pad.eventCounts = { acc: p.acc, gyro: p.gyro };
-      const newest = p.s[p.s.length - 1][0];
       for (const s of p.s) {
-        // Sensor timestamps should share elapsedRealtimeNanos with batch.now; if they
-        // don't, keep the spacing between samples and pin the newest one to "now".
-        let lagMs = (batch.now - s[0]) / 1e6;
-        if (!(lagMs >= 0 && lagMs < 1000)) lagMs = (newest - s[0]) / 1e6;
-        const a = [s[1] * pad.accScale, s[2] * pad.accScale, s[3] * pad.accScale];
-        const g = [s[4] * pad.gyroScale, s[5] * pad.gyroScale, s[6] * pad.gyroScale];
-        checkNativeUnits(pad, a, g);
-        ingest(pad, now - lagMs, a, g);
+        const sensorMs = s[0] / 1e6;
+        const a = [s[1] / STANDARD_GRAVITY, s[2] / STANDARD_GRAVITY, s[3] / STANDARD_GRAVITY];
+        const g = [s[4] * RAD_TO_DEG, s[5] * RAD_TO_DEG, s[6] * RAD_TO_DEG];
+        logRestGravity(pad, a, g);
+        ingest(pad, sensorToPageTime(pad, sensorMs, now), a, g, sensorMs);
       }
     }
   },

@@ -21,7 +21,10 @@
 
 - Chrome 158 有 `navigator.hid`，但 `requestDevice()` 不弹选择框，几毫秒内返回 0 个设备；把 appop `ACCESS_HID` 设成 `allow`、重启 Chrome 也一样（之后已改回 `default`）。这版 ColorOS 没有定义 `android.permission.ACCESS_HID`，也没有对应的 HID 系统服务，Chrome 用不了 Android 17 的 HID 接口。
 - 系统输入层已经接好了 Joy-Con 的传感器：`dumpsys input` 里每只 Joy-Con 都有 `Sensor Input Mapper`，带 `GYROSCOPE`（maxRange 2299，单位是 °/s）和 `ACCELEROMETER`（maxRange 7，单位是 g）。App 用 `InputDevice.getSensorManager()` 读，不需要 root。
-- 注意单位：这些传感器直接沿用内核的 g 和 °/s，不是 Android 标准的 m/s² 和 rad/s。页面按 maxRange 判断单位，静止时再按 |a| 校正一次。
+- 单位：`SensorInputMapper` 会把内核的 g、°/s 换算成 Android 标准的 m/s²、rad/s，但 `Sensor.maximumRange` 报的还是内核量程（7、2299）。0.1.0 按 maxRange 猜单位猜错了，0.1.1 起原生来源固定按 m/s²、rad/s 换算。
+- 采样率：手机和 Joy-Con 之间的蓝牙每秒只有约 25 个报告（电脑上一般 60 多个），每个报告 3 个 IMU 采样，所以是每秒约 75 个采样；`getevent -lt /dev/input/event<N>` 能看到内核层的原始帧。hid-nintendo 把每个报告的 3 个采样均匀摊到和上一个报告之间的间隔上，没变化的数值内核不会重发，Android 照上一个值补一个事件，所以录制里会有一模一样的相邻采样。
+- 时间戳：传感器事件的 timestamp 是按手柄的时钟算的，和 `elapsedRealtimeNanos` 对不上。页面按最小延迟把它对齐到 `performance.now()`，录制的 `sensorMs` 列保留原始值。
+- 两只 Joy-Con 的 `hasRumble` 都是 false，Android 没有给它们暴露震动器，「震一下」按钮不会出现。
 
 ## App 和页面之间的接口
 
@@ -29,12 +32,12 @@
 
 原生层调用页面的 `window.JoyConNativeEvents`：
 - `onPads([{id, side, name, accMaxRange, gyroMaxRange, hasRumble}])`：手柄接入或断开
-- `onBatch({now, pads: [{id, acc, gyro, s: [[tNs, ax, ay, az, gx, gy, gz], ...]}]})`：每 16 ms 一批；时间戳是 `elapsedRealtimeNanos`，数值没换算
+- `onBatch({now, pads: [{id, acc, gyro, s: [[tNs, ax, ay, az, gx, gy, gz], ...]}]})`：每 16 ms 一批；`now` 是 `elapsedRealtimeNanos`，`tNs` 是传感器时间戳（手柄时钟），数值是 m/s²、rad/s
 
 ## 拿 App 里的数据
 
 - 页面日志进 logcat：`adb -s 127.0.0.1:15557 logcat -s JoyconJiaobei`
-- 录制存在 `/sdcard/Android/data/party.biatch.jiaobei/files/recordings/rec-*.json`，用 `adb pull` 取。列含义见 `meta.columns`，单位见 `meta.units`（g、°/s）
+- 录制存在 `/sdcard/Android/data/party.biatch.jiaobei/files/recordings/rec-*.json`，用 `adb pull` 取。列含义见 `meta.columns`，单位见 `meta.units`（g、°/s），最后一列 `sensorMs` 是传感器原始时间戳
 - WebView 开了远程调试，可以经 adb 用 DevTools 连上页面
 
 ## 构建和发布
