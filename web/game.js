@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.js';
 import { ThrowJudge, RESULT_TEXT, FACE } from './lib/jiaobei.js';
 import { connectNative } from './lib/native-source.js';
 import { connectReplay } from './lib/replay-source.js';
+import { qianFor } from './lib/qian.js';
 
 const native = window.JoyConNative ?? null;
 const params = new URLSearchParams(location.search);
@@ -27,6 +28,7 @@ let lastResult = null;
 let replay = null;
 let flash = null; // temporary prompt {text, until}
 let resultAt = 0;
+let qianTimer = null;
 
 function log(msg) {
   native?.log(msg);
@@ -42,6 +44,7 @@ function onEvent(e) {
     case 'airborne':
       mode = 'airborne';
       hideResult();
+      hideQian();
       break;
     case 'incomplete':
       mode = 'live';
@@ -60,6 +63,14 @@ function onEvent(e) {
       addToRound(e.result);
       showResult(e);
       startReplay(e, 1);
+      {
+        // Third throw of the round: draw the 签 once the replay has played.
+        const round = loadRound();
+        if (round.results.length === ROUND_SIZE) {
+          clearTimeout(qianTimer);
+          qianTimer = setTimeout(() => showQian(qianFor(round.results)), replay.duration);
+        }
+      }
       $('replayBtn').disabled = false;
       break;
     default:
@@ -390,13 +401,41 @@ function renderRound() {
     slot.textContent = result ? RESULT_TEXT[result].name : `第 ${i + 1} 次`;
     return slot;
   }));
-  let summary = '';
-  if (round.results.length === ROUND_SIZE) {
-    const sheng = round.results.filter((r) => r === 'sheng').length;
-    summary = sheng === ROUND_SIZE ? '三圣杯，神明应允' : `本回合 ${sheng} 个圣杯，再扔开始新回合`;
-  }
-  $('roundSummary').textContent = summary;
+  const qian = qianFor(round.results);
+  const summary = $('roundSummary');
+  summary.className = qian ? qian.tone : '';
+  summary.textContent = qian
+    ? `第${qian.number}签${qian.index === 1 ? '（三圣杯）' : ''} · ${qian.title} · ${qian.rating}　点开看签诗`
+    : '';
 }
+
+// ---------------------------------------------------------------- 签
+
+function showQian(qian) {
+  clearTimeout(qianTimer);
+  if (!qian) return;
+  hideResult();
+  $('qianNumber').textContent = `第${qian.number}签`;
+  $('qianRating').textContent = qian.rating;
+  $('qianRating').className = `rating ${qian.tone}`;
+  $('qianTitle').textContent = qian.title;
+  $('qianOrder').textContent = qian.index === 28 ? '三次中有立杯' : [...qian.order].map((c) => `${c}杯`).join(' · ');
+  $('qianPoem').replaceChildren(...qian.poem.map((line) => {
+    const div = document.createElement('div');
+    div.textContent = line;
+    return div;
+  }));
+  $('qianMeaning').textContent = qian.meaning;
+  $('qian').hidden = false;
+}
+
+function hideQian() {
+  clearTimeout(qianTimer);
+  $('qian').hidden = true;
+}
+
+$('qian').addEventListener('click', hideQian);
+$('roundSummary').addEventListener('click', () => showQian(qianFor(loadRound().results)));
 
 function updateUi() {
   for (const side of SIDES) {
@@ -431,6 +470,7 @@ $('replayBtn').addEventListener('click', () => {
 });
 $('clearBtn').addEventListener('click', () => {
   localStorage.removeItem(ROUND_KEY);
+  hideQian();
   updateUi();
 });
 

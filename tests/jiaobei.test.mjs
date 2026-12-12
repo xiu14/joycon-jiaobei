@@ -59,3 +59,22 @@ test('gyro bias is estimated while resting', () => {
   assert.ok(Math.abs(pad.bias[1] + 19) < 0.01);
   assert.ok(Math.abs(pad.accScale - 1 / 1.04) < 1e-6);
 });
+
+test('潮汕福德正神签: 27 ordered combinations plus 竖杯', async () => {
+  const { QIAN, qianFor } = await import('../web/lib/qian.js');
+  assert.equal(QIAN.length, 28);
+  const kinds = ['sheng', 'xiao', 'yin'];
+  const seen = new Set();
+  for (const a of kinds) for (const b of kinds) for (const c of kinds) {
+    const q = qianFor([a, b, c]);
+    assert.ok(q && q.index <= 27, `${a} ${b} ${c}`);
+    seen.add(q.index);
+  }
+  assert.equal(seen.size, 27);
+  assert.equal(qianFor(['sheng', 'sheng', 'sheng']).number, '一');
+  assert.equal(qianFor(['sheng', 'sheng', 'yin']).title, '王安石小登科');
+  assert.equal(qianFor(['yin', 'yin', 'xiao']).number, '廿七');
+  assert.equal(qianFor(['sheng', 'li', 'yin']).number, '廿八');
+  assert.equal(qianFor(['sheng', 'xiao']), null);
+  for (const q of QIAN) assert.equal(q.poem.length, 2);
+});
