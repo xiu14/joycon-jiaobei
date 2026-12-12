@@ -177,13 +177,7 @@ for (const side of SIDES) {
   mesh.scale.setScalar(BLOCK_SCALE);
   mesh.position.set(REST_X[side], BLOCK_DEPTH, 0.22);
   scene.add(mesh);
-  const trailGeometry = new THREE.BufferGeometry();
-  trailGeometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(3 * 240), 3));
-  trailGeometry.setDrawRange(0, 0);
-  const trail = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({ color: '#d9a441', transparent: true, opacity: 0.8 }));
-  trail.frustumCulled = false;
-  scene.add(trail);
-  blocks[side] = { mesh, trail, points: [] };
+  blocks[side] = { mesh };
 }
 
 const toThree = (q) => new THREE.Quaternion(q[1], q[2], q[3], q[0]);
@@ -233,7 +227,6 @@ function startReplay(event, speed) {
       landAt: track.fall.end + 80,
       peak: 0.1 + Math.min(flightMs, 600) / 1000 * 0.6,
     };
-    blocks[side].points = [];
   }
   const lastLanding = Math.max(...Object.values(replay.plans).map((plan) => plan.landAt));
   const end = Math.min(episode.end, lastLanding + LAND_TAIL_MS);
@@ -277,17 +270,6 @@ function replayPosition(plan, t, quaternion) {
   return new THREE.Vector3(plan.land.x, restHeight(quaternion), plan.land.z);
 }
 
-function updateTrail(block, pos) {
-  const pts = block.points;
-  const last = pts[pts.length - 1];
-  if (!last || last.distanceTo(pos) > 0.004) pts.push(pos.clone());
-  if (pts.length > 240) pts.shift();
-  const attr = block.trail.geometry.getAttribute('position');
-  pts.forEach((p, i) => attr.setXYZ(i, p.x, p.y, p.z));
-  attr.needsUpdate = true;
-  block.trail.geometry.setDrawRange(0, pts.length);
-}
-
 function renderReplay(now) {
   const elapsed = now - replay.startedAt;
   const t = replay.event.episode.start + elapsed * replay.speed;
@@ -299,7 +281,6 @@ function renderReplay(now) {
     block.mesh.quaternion.copy(q);
     const pos = replayPosition(plan, t, q);
     block.mesh.position.copy(pos);
-    updateTrail(block, pos);
   }
   if (elapsed >= replay.duration) {
     mode = 'result';
@@ -335,10 +316,6 @@ function frame(now) {
     if (now - resultAt > PICKUP_GRACE_MS && pickedUp()) {
       mode = 'live';
       hideResult();
-      for (const side of SIDES) {
-        blocks[side].points = [];
-        blocks[side].trail.geometry.setDrawRange(0, 0);
-      }
       updateUi();
     }
   } else {
