@@ -408,6 +408,20 @@ function updateUi() {
   renderRound();
 }
 
+function setMenu(open) {
+  $('menu').hidden = !open;
+  $('menuBtn').setAttribute('aria-expanded', String(open));
+}
+$('menuBtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  setMenu($('menu').hidden);
+});
+$('menu').addEventListener('click', (e) => {
+  if (e.target.closest('.menu-item')) setMenu(false);
+  e.stopPropagation();
+});
+document.addEventListener('click', () => setMenu(false));
+
 $('replayBtn').addEventListener('click', () => {
   if (lastResult && mode !== 'airborne') {
     resultAt = performance.now();
@@ -427,6 +441,9 @@ if (native) {
   $('releases').hidden = false;
   $('checkUpdate').addEventListener('click', () => native.checkUpdate());
   $('releases').addEventListener('click', () => native.openReleases());
+  const version = JSON.parse(native.appVersion());
+  $('menuVersion').textContent = `版本 ${version.name}`;
+  $('menuVersion').hidden = false;
   connectNative(native, { onPads, onSample });
 } else if (params.has('replay')) {
   $('modeTag').hidden = false;

@@ -63,24 +63,55 @@
   .slot.sheng { color: var(--gold); }
   .slot.yin { color: #8fa3b8; }
   .slot.li { color: var(--red); }
-  #roundSummary { color: var(--gold); font-size: 14px; min-height: 1.5em; margin: 0 0 10px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  button, a.button {
-    font: inherit; font-size: 15px; padding: 9px 14px; border: 0; border-radius: 10px;
-    background: #2e231d; color: var(--text); text-decoration: none;
+  #roundSummary { color: var(--gold); font-size: 14px; min-height: 1.5em; margin: 0; }
+  .header-right { display: flex; align-items: center; gap: 8px; }
+  #menuBtn {
+    display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0;
+    border-radius: 50%; background: var(--panel); color: var(--muted);
   }
-  button:disabled { opacity: 0.4; }
+  #menuBtn[aria-expanded="true"] { color: var(--text); background: #2e231d; }
+  .menu {
+    position: absolute; top: 56px; right: 12px; z-index: 10; min-width: 168px; padding: 6px;
+    border-radius: 12px; background: #2a201b; border: 1px solid var(--line);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .menu-item {
+    display: block; width: 100%; padding: 11px 14px; border: 0; border-radius: 8px; background: none;
+    color: var(--text); font: inherit; font-size: 15px; text-align: left; text-decoration: none;
+  }
+  .menu-item:active { background: #3a2c25; }
+  .menu-item:disabled { color: #6b5b51; }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 8px; }
+  .menu-version { padding: 6px 14px 4px; color: var(--muted); font-size: 12px; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
   <header>
     <h1>掷筊</h1>
-    <div class="chips">
-      <span class="chip" id="chipL"><span class="dot"></span>L</span>
-      <span class="chip" id="chipR"><span class="dot"></span>R</span>
+    <div class="header-right">
+      <div class="chips">
+        <span class="chip" id="chipL"><span class="dot"></span>L</span>
+        <span class="chip" id="chipR"><span class="dot"></span>R</span>
+      </div>
+      <button id="menuBtn" aria-label="设置" aria-haspopup="menu" aria-expanded="false">
+        <!-- Feather "settings" icon, MIT License -->
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
     </div>
   </header>
+  <div class="menu" id="menu" role="menu" hidden>
+    <button class="menu-item" id="replayBtn" role="menuitem" disabled>再看一遍</button>
+    <button class="menu-item" id="clearBtn" role="menuitem">清空记录</button>
+    <hr>
+    <a class="menu-item" href="probe.html" role="menuitem">传感器测试</a>
+    <button class="menu-item" id="checkUpdate" role="menuitem" hidden>检查更新</button>
+    <button class="menu-item" id="releases" role="menuitem" hidden>发布页</button>
+    <div class="menu-version" id="menuVersion" hidden></div>
+  </div>
   <div class="stage">
     <canvas id="scene"></canvas>
     <span class="mode-tag" id="modeTag" hidden></span>
@@ -96,13 +127,6 @@
       <div class="slots" id="roundSlots"></div>
     </div>
     <p id="roundSummary"></p>
-    <div class="actions">
-      <button id="replayBtn" disabled>再看一遍</button>
-      <button id="clearBtn">清空记录</button>
-      <a class="button" href="probe.html">传感器测试</a>
-      <button id="checkUpdate" hidden>检查更新</button>
-      <button id="releases" hidden>发布页</button>
-    </div>
   </div>
   <script type="module" src="game.js"></script>
 </body>
