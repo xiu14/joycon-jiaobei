@@ -95,8 +95,8 @@ scene.background = new THREE.Color('#17110f');
 scene.fog = new THREE.Fog('#17110f', 1.6, 3.2);
 const camera = new THREE.PerspectiveCamera(44, 1, 0.01, 10);
 // Three-quarter view from the thrower's right, so the arc reads as an arc.
-camera.position.set(0.42, 0.78, 0.98);
-camera.lookAt(0, 0.06, 0.26);
+camera.position.set(0.27, 0.53, 0.73);
+camera.lookAt(0.025, 0.05, 0.24);
 
 scene.add(new THREE.HemisphereLight('#fff1e0', '#3a2418', 1.1));
 const sun = new THREE.DirectionalLight('#ffffff', 1.6);
