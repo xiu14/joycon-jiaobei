@@ -1,0 +1,443 @@
+import * as THREE from './vendor/three.js';
+import { ThrowJudge, RESULT_TEXT, FACE } from './lib/jiaobei.js';
+import { connectNative } from './lib/native-source.js';
+import { connectReplay } from './lib/replay-source.js';
+
+const native = window.JoyConNative ?? null;
+const params = new URLSearchParams(location.search);
+const $ = (id) => document.getElementById(id);
+
+const SIDES = ['L', 'R'];
+const FACE_TEXT = { flat: '平面朝上', round: '凸面朝上', edge: '立着' };
+const HISTORY_KEY = 'jiaobei-history';
+const REPLAY_SPEED = 0.45;
+const REPLAY_HOLD_MS = 500;
+const PICKUP_DPS = 80;
+
+// ---------------------------------------------------------------- state
+
+const sideById = new Map();
+const connected = new Set();
+let mode = 'live'; // live | airborne | replay | result
+let lastResult = null;
+let replay = null;
+let flash = null; // temporary prompt {text, until}
+
+function log(msg) {
+  native?.log(msg);
+}
+
+const judge = new ThrowJudge({ onEvent });
+
+function onEvent(e) {
+  switch (e.type) {
+    case 'calibrated':
+      log(`${e.key} 校准完成`);
+      break;
+    case 'airborne':
+      mode = 'airborne';
+      hideResult();
+      break;
+    case 'incomplete':
+      mode = 'live';
+      flashPrompt('只扔出了一只，两只要一起扔');
+      log('只扔出了一只');
+      break;
+    case 'timeout':
+      mode = 'live';
+      flashPrompt('没等到两只都停稳，再扔一次');
+      log('等落地超时');
+      break;
+    case 'result':
+      log(`结果 ${e.result} ${JSON.stringify(e.faces)}`);
+      lastResult = e;
+      addHistory(e.result);
+      startReplay(e);
+      $('replayBtn').disabled = false;
+      break;
+    default:
+  }
+  updateUi();
+}
+
+function onPads(list) {
+  sideById.clear();
+  connected.clear();
+  for (const info of list) {
+    if (!SIDES.includes(info.side)) continue;
+    sideById.set(info.id, info.side);
+    connected.add(info.side);
+  }
+  judge.setPads(SIDES.filter((s) => connected.has(s)));
+  log(`手柄：${[...connected].join('、') || '无'}`);
+  updateUi();
+}
+
+function onSample(id, t, a, g) {
+  const side = sideById.get(id);
+  if (side) judge.push(side, t, a, g);
+}
+
+// ---------------------------------------------------------------- 3D scene
+
+const canvas = $('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#17110f');
+scene.fog = new THREE.Fog('#17110f', 1.6, 3.2);
+const camera = new THREE.PerspectiveCamera(44, 1, 0.01, 10);
+// Three-quarter view from the thrower's right, so the arc reads as an arc.
+camera.position.set(0.42, 0.78, 0.98);
+camera.lookAt(0, 0.06, 0.26);
+
+scene.add(new THREE.HemisphereLight('#fff1e0', '#3a2418', 1.1));
+const sun = new THREE.DirectionalLight('#ffffff', 1.6);
+sun.position.set(0.6, 1.4, 0.9);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(1.6, 72),
+  new THREE.MeshStandardMaterial({ color: '#3b2a22', roughness: 0.95 }),
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+const BLOCK_SCALE = 0.055;
+const BLOCK_THICKNESS = 0.42;
+const BLOCK_DEPTH = BLOCK_THICKNESS * BLOCK_SCALE;
+
+// A 筊 block: a crescent, flat on one side (+Z, the Joy-Con's button side) and domed on
+// the other. Built as two grids over the crescent that meet at its rim.
+function crescentGeometry(segU = 48, segV = 10) {
+  const R = 1;
+  const dx = 0.5;
+  const r = 0.85;
+  const xh = (R * R - r * r + dx * dx) / (2 * dx);
+  const yh = Math.sqrt(R * R - xh * xh);
+  const outerFrom = Math.atan2(yh, xh);
+  const innerFrom = Math.atan2(yh, xh - dx);
+  const centerX = 0.62;
+  const point = (u, v) => {
+    const a = outerFrom + u * (2 * Math.PI - 2 * outerFrom);
+    const b = innerFrom + u * (2 * Math.PI - 2 * innerFrom);
+    const ix = dx + Math.cos(b) * r;
+    const iy = Math.sin(b) * r;
+    return [ix + (Math.cos(a) * R - ix) * v + centerX, iy + (Math.sin(a) * R - iy) * v];
+  };
+  const positions = [];
+  const indices = [];
+  const cols = segV + 1;
+  const addFace = (depth, flip) => {
+    const base = positions.length / 3;
+    for (let i = 0; i <= segU; i++) {
+      for (let j = 0; j <= segV; j++) {
+        const u = i / segU;
+        const v = j / segV;
+        const [x, y] = point(u, v);
+        positions.push(x, y, depth(u, v));
+      }
+    }
+    for (let i = 0; i < segU; i++) {
+      for (let j = 0; j < segV; j++) {
+        const a = base + i * cols + j;
+        const b = a + cols;
+        const c = b + 1;
+        const d = a + 1;
+        if (flip) indices.push(a, c, b, a, d, c);
+        else indices.push(a, b, c, a, c, d);
+      }
+    }
+  };
+  addFace(() => 0, true); // flat side, normal +Z
+  const flatCount = indices.length;
+  addFace((u, v) => -BLOCK_THICKNESS * Math.sin(Math.PI * v) * Math.sin(Math.PI * u) ** 0.5, false);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.addGroup(0, flatCount, 0);
+  geometry.addGroup(flatCount, indices.length - flatCount, 1);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+const blockGeometry = crescentGeometry();
+const flatMaterial = new THREE.MeshStandardMaterial({ color: '#cf5a3f', roughness: 0.7 });
+const roundMaterial = new THREE.MeshStandardMaterial({ color: '#8e2a1b', roughness: 0.35, metalness: 0.05 });
+
+const blocks = {};
+const REST_X = { L: -0.1, R: 0.1 };
+for (const side of SIDES) {
+  const mesh = new THREE.Mesh(blockGeometry, [flatMaterial, roundMaterial]);
+  mesh.scale.setScalar(BLOCK_SCALE);
+  mesh.position.set(REST_X[side], BLOCK_DEPTH, 0.22);
+  scene.add(mesh);
+  const trailGeometry = new THREE.BufferGeometry();
+  trailGeometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(3 * 240), 3));
+  trailGeometry.setDrawRange(0, 0);
+  const trail = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({ color: '#d9a441', transparent: true, opacity: 0.8 }));
+  trail.frustumCulled = false;
+  scene.add(trail);
+  blocks[side] = { mesh, trail, points: [] };
+}
+
+const toThree = (q) => new THREE.Quaternion(q[1], q[2], q[3], q[0]);
+const FLAT_NORMAL = new THREE.Vector3(0, 0, 1);
+
+// Height of the block's origin above the floor for a given orientation, so it rests on
+// whichever side is down.
+function restHeight(quaternion) {
+  const up = FLAT_NORMAL.clone().applyQuaternion(quaternion).y;
+  return 0.003 + BLOCK_DEPTH * Math.max(0, up) + 0.035 * (1 - Math.abs(up));
+}
+
+function resize() {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * renderer.getPixelRatio()) || canvas.height !== Math.round(h * renderer.getPixelRatio())) {
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+}
+
+// ---------------------------------------------------------------- replay
+
+// Deterministic jitter per throw so "再看一遍" looks the same.
+function jitter(seed, k) {
+  const x = Math.sin(seed * 12.9898 + k * 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function startReplay(event) {
+  const { episode } = event;
+  const seed = Math.round(episode.start);
+  replay = { event, startedAt: performance.now(), plans: {} };
+  for (const side of SIDES) {
+    const track = episode.tracks[side];
+    if (!track) continue;
+    const s = side === 'L' ? -1 : 1;
+    const flightMs = track.fall.end - track.fall.start;
+    const last = toThree(track.samples[track.samples.length - 1].q);
+    replay.plans[side] = {
+      track,
+      hand: new THREE.Vector3(s * 0.05, 0.24, 0.62),
+      land: new THREE.Vector3(s * (0.07 + 0.06 * jitter(seed, s)), restHeight(last), 0.16 + 0.08 * jitter(seed, s + 2)),
+      landAt: track.fall.end + 80,
+      peak: 0.1 + Math.min(flightMs, 600) / 1000 * 0.6,
+    };
+    blocks[side].points = [];
+  }
+  replay.duration = (episode.end - episode.start) / REPLAY_SPEED + REPLAY_HOLD_MS;
+  mode = 'replay';
+  hideResult();
+  updateUi();
+}
+
+function trackQuaternion(samples, t) {
+  if (t <= samples[0].t) return toThree(samples[0].q);
+  const lastSample = samples[samples.length - 1];
+  if (t >= lastSample.t) return toThree(lastSample.q);
+  let lo = 0;
+  let hi = samples.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid].t <= t) lo = mid;
+    else hi = mid;
+  }
+  const a = samples[lo];
+  const b = samples[hi];
+  const k = (t - a.t) / (b.t - a.t || 1);
+  return toThree(a.q).slerp(toThree(b.q), k);
+}
+
+function replayPosition(plan, t, quaternion) {
+  const { fall } = plan.track;
+  if (t < fall.start) {
+    // Wind-up: the hand lifts and pushes forward just before letting go.
+    const k = Math.max(0, 1 - (fall.start - t) / 300);
+    const ease = k * k;
+    return plan.hand.clone().add(new THREE.Vector3(0, 0.05 * ease, -0.06 * ease));
+  }
+  const from = plan.hand.clone().add(new THREE.Vector3(0, 0.05, -0.06));
+  if (t < plan.landAt) {
+    const u = (t - fall.start) / (plan.landAt - fall.start);
+    const pos = from.lerp(plan.land, u);
+    pos.y = from.y + (plan.land.y - from.y) * u + plan.peak * 4 * u * (1 - u);
+    return pos;
+  }
+  return new THREE.Vector3(plan.land.x, restHeight(quaternion), plan.land.z);
+}
+
+function updateTrail(block, pos) {
+  const pts = block.points;
+  const last = pts[pts.length - 1];
+  if (!last || last.distanceTo(pos) > 0.004) pts.push(pos.clone());
+  if (pts.length > 240) pts.shift();
+  const attr = block.trail.geometry.getAttribute('position');
+  pts.forEach((p, i) => attr.setXYZ(i, p.x, p.y, p.z));
+  attr.needsUpdate = true;
+  block.trail.geometry.setDrawRange(0, pts.length);
+}
+
+function renderReplay(now) {
+  const elapsed = now - replay.startedAt;
+  const t = replay.event.episode.start + elapsed * REPLAY_SPEED;
+  for (const side of SIDES) {
+    const plan = replay.plans[side];
+    if (!plan) continue;
+    const block = blocks[side];
+    const q = trackQuaternion(plan.track.samples, t);
+    block.mesh.quaternion.copy(q);
+    const pos = replayPosition(plan, t, q);
+    block.mesh.position.copy(pos);
+    updateTrail(block, pos);
+  }
+  if (elapsed >= replay.duration) {
+    mode = 'result';
+    showResult(replay.event);
+    updateUi();
+  }
+}
+
+// ---------------------------------------------------------------- live view
+
+function renderLive() {
+  for (const side of SIDES) {
+    const q = judge.orientation(side);
+    const block = blocks[side];
+    block.mesh.visible = connected.has(side);
+    if (!q) continue;
+    const quaternion = toThree(q);
+    block.mesh.quaternion.copy(quaternion);
+    block.mesh.position.set(REST_X[side], restHeight(quaternion) + (mode === 'airborne' ? 0.08 : 0), 0.22);
+  }
+}
+
+function pickedUp() {
+  return SIDES.some((side) => {
+    const last = judge.pads.get(side)?.buffer.at(-1);
+    return last && Math.hypot(last.g[0], last.g[1], last.g[2]) > PICKUP_DPS;
+  });
+}
+
+function frame(now) {
+  resize();
+  if (mode === 'replay') renderReplay(now);
+  else if (mode === 'result') {
+    if (pickedUp()) {
+      mode = 'live';
+      hideResult();
+      for (const side of SIDES) {
+        blocks[side].points = [];
+        blocks[side].trail.geometry.setDrawRange(0, 0);
+      }
+      updateUi();
+    }
+  } else renderLive();
+  if (flash && now > flash.until) {
+    flash = null;
+    updateUi();
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- UI
+
+function flashPrompt(text) {
+  flash = { text, until: performance.now() + 3500 };
+}
+
+function showResult(event) {
+  const info = RESULT_TEXT[event.result];
+  $('resultName').textContent = info.name;
+  $('resultName').className = `name ${event.result}`;
+  $('resultNote').textContent = `${info.note} · L ${FACE_TEXT[event.faces.L]}，R ${FACE_TEXT[event.faces.R]}`;
+  $('result').classList.add('show');
+}
+
+function hideResult() {
+  $('result').classList.remove('show');
+}
+
+function promptText() {
+  if (flash) return flash.text;
+  if (!native && !params.has('replay')) return '请在「Joy-Con 掷筊」App 里打开这个页面';
+  const missing = SIDES.filter((s) => !connected.has(s));
+  if (missing.length === 2) return '在系统蓝牙里连上两只 Joy-Con（L 和 R）';
+  if (missing.length) return `还差 ${missing[0]} 手柄，在系统蓝牙里连上它`;
+  if (mode === 'airborne') return '掷出！';
+  if (mode === 'replay') return '慢动作回放…';
+  if (mode === 'result') return '再拿起两只 Joy-Con，就能开始下一次';
+  if (!judge.ready) return '两只 Joy-Con 平放别动，正在校准…';
+  return '拿起两只 Joy-Con，默念你的问题，一起扔到床上';
+}
+
+function loadHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_KEY)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function addHistory(result) {
+  const history = loadHistory();
+  history.push({ t: Date.now(), result });
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-50)));
+}
+
+function renderHistory() {
+  const history = loadHistory();
+  const box = $('history');
+  box.replaceChildren(...history.slice(-12).reverse().map((h) => {
+    const span = document.createElement('span');
+    span.className = h.result;
+    span.textContent = RESULT_TEXT[h.result].name;
+    return span;
+  }));
+  let streak = 0;
+  for (let i = history.length - 1; i >= 0 && history[i].result === 'sheng'; i--) streak++;
+  $('streak').textContent = streak >= 3 ? `连续 ${streak} 个圣杯，三圣杯成` : streak > 0 ? `连续 ${streak} 个圣杯` : '';
+}
+
+function updateUi() {
+  for (const side of SIDES) {
+    const chip = $(`chip${side}`);
+    chip.classList.toggle('ready', connected.has(side) && judge.isCalibrated(side));
+    chip.classList.toggle('calibrating', connected.has(side) && !judge.isCalibrated(side));
+  }
+  $('prompt').textContent = promptText();
+  renderHistory();
+}
+
+$('replayBtn').addEventListener('click', () => {
+  if (lastResult && mode !== 'airborne') startReplay(lastResult);
+});
+$('clearBtn').addEventListener('click', () => {
+  localStorage.removeItem(HISTORY_KEY);
+  updateUi();
+});
+
+// ---------------------------------------------------------------- start
+
+if (native) {
+  $('checkUpdate').hidden = false;
+  $('releases').hidden = false;
+  $('checkUpdate').addEventListener('click', () => native.checkUpdate());
+  $('releases').addEventListener('click', () => native.openReleases());
+  connectNative(native, { onPads, onSample });
+} else if (params.has('replay')) {
+  $('modeTag').hidden = false;
+  $('modeTag').textContent = '回放录制文件';
+  connectReplay(params.get('replay'), { onPads, onSample, onEnd: () => log('录制回放结束') })
+    .catch((e) => flashPrompt(e.message));
+}
+
+window.addEventListener('resize', resize);
+updateUi();
+requestAnimationFrame(frame);
+
+// Exposed for debugging over WebView DevTools.
+window.jiaobei = { judge, FACE, get mode() { return mode; } };

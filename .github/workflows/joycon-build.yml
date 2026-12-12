@@ -147,6 +147,11 @@ jobs:
         if: steps.plan.outputs.mode != 'gradle'
         run: node --test tests/*.test.mjs
 
+      # Three.js 不入库，构建前从 npm 取（核对完整性校验值，不运行安装脚本）
+      - name: Fetch Three.js
+        if: steps.plan.outputs.mode != 'gradle'
+        run: bash scripts/fetch-three.sh
+
       - name: Build APK
         if: steps.plan.outputs.mode != 'gradle'
         run: ./android/gradlew -p android --no-daemon --console=plain :app:assembleRelease

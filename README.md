@@ -2,18 +2,23 @@
 
 用一对 Switch 1 Joy-Con 当筊杯，在手机上掷筊、看轨迹。
 
-现在是 0.1.x 传感器测试版：先把两只 Joy-Con 的陀螺仪和加速度计读稳、录下真实的扔掷数据，再做掷筊玩法和 3D 轨迹。
+0.2.0 起能真正掷筊：拿起两只 Joy-Con 扔到床上，自动识别扔掷和落地，判圣杯、笑杯、阴杯（立着算立筊），再慢动作回放两片筊杯的飞行和翻滚，留下运动轨迹。传感器测试页还在，从游戏页底部进入。
 
 ## 结构
 
-- `web/`：页面（掷筊界面和传感器测试页）。App 把它打包进 assets；电脑浏览器里也能直接打开。
-  - `web/lib/joycon.js`：Joy-Con HID 协议（浏览器 WebHID 用）
-  - `web/probe.js`：传感器测试页，两种数据来源：App 里走 `window.JoyConNative`，浏览器里走 WebHID
-  - `web/lib/fake-joycon.js`：模拟手柄，`probe.html?fake` 打开，没有硬件也能测页面
+- `web/`：页面，App 把它打包进 assets；电脑浏览器里也能直接打开。首页跳到 `game.html`。
+  - `web/game.html`、`web/game.js`：掷筊界面，Three.js 画场景和回放
+  - `web/lib/jiaobei.js`：扔掷识别和判定（每只手柄的姿态、陀螺仪零偏、失重、落地；两只配对出结果、生成回放轨迹）
+  - `web/lib/quat.js`：四元数小工具
+  - `web/lib/native-source.js`：App 里的数据来源（`window.JoyConNative`，单位换算和时间对齐）
+  - `web/lib/replay-source.js`：把录制文件当数据来源实时播放，`game.html?replay=<录制地址>`
+  - `web/probe.html`、`web/probe.js`：传感器测试页；浏览器里也能走 WebHID（`web/lib/joycon.js`）
+  - `web/lib/fake-joycon.js`：模拟手柄，`probe.html?fake` 打开
+  - `web/vendor/`：Three.js，不入库，由 `scripts/fetch-three.sh` 从 npm 取（核对完整性，不运行安装脚本），CI 构建前也会跑
 - `android/`：App 外壳。WebView 加载 `web/`，`JoyConSensors.kt` 读 Joy-Con 传感器传给页面，`UpdateManager.kt` 从 GitHub Release 检查更新
 - `server/serve.py`：电脑浏览器调试用的本地服务器，收页面日志和录制
 - `scripts/gha-build.sh`：GitHub Actions 构建 / 发布入口
-- `tests/`：网页单测（`npm test`）
+- `tests/`：网页单测（`npm test`）；`tests/fixtures/x8-throw-sheng.json` 是 X8 上录的真实扔掷（L 平面朝上、R 翻面，判圣杯），判定逻辑拿它回归
 
 ## 为什么是 App 而不是网页（12 月 12 日实测）
 
@@ -25,6 +30,15 @@
 - 采样率：手机和 Joy-Con 之间的蓝牙每秒只有约 25 个报告（电脑上一般 60 多个），每个报告 3 个 IMU 采样，所以是每秒约 75 个采样；`getevent -lt /dev/input/event<N>` 能看到内核层的原始帧。hid-nintendo 把每个报告的 3 个采样均匀摊到和上一个报告之间的间隔上，没变化的数值内核不会重发，Android 照上一个值补一个事件，所以录制里会有一模一样的相邻采样。
 - 时间戳：传感器事件的 timestamp 是按手柄的时钟算的，和 `elapsedRealtimeNanos` 对不上。页面按最小延迟把它对齐到 `performance.now()`，录制的 `sensorMs` 列保留原始值。
 - 两只 Joy-Con 的 `hasRumble` 都是 false，Android 没有给它们暴露震动器，「震一下」按钮不会出现。
+
+## 判定规则（`web/lib/jiaobei.js` 的 `DEFAULTS`）
+
+阈值按 X8 上录的真实数据定：
+- 静止 400 ms（陀螺仪各轴标准差 < 4 °/s，加速度 < 0.02 g）：重新估计陀螺仪零偏和加速度计比例。两只 Joy-Con 静止时的零偏有 19 °/s、36 °/s 这么大，不扣掉的话姿态一直在转。
+- 失重：|a| 最低降到 0.3 g 以下，并且至少 3 个采样低于 0.5 g。拿起来晃一晃最低只到 0.37 g 左右。
+- 落地：失重之后 300 ms 内 |a| 在 0.8~1.25 g、重力方向偏差不超过 15°。床垫上会一直轻微晃动，所以不要求陀螺仪归零，也不看撞击峰值。
+- 两只要在 1.5 秒内先后出手、5 秒内都落稳。按键面（+Z）朝上算平面朝上：一平一凸是圣杯，两平是笑杯，两凸是阴杯，|z| < 0.6 算立筊。
+- 回放：陀螺仪积分加重力校正得出姿态；蓝牙每 40~80 ms 才来一个报告，快速翻转会丢角度，所以轨迹在飞行段逐渐对齐到实测的落地朝向。转了几圈不一定准，落地的那一面一定对。抛物线高度和落点是示意。
 
 ## App 和页面之间的接口
 
@@ -71,4 +85,4 @@ adb -s 127.0.0.1:15557 shell rm /data/local/tmp/jiaobei.apk
 python3 server/serve.py        # 只监听 127.0.0.1:8787
 ```
 
-打开 `http://127.0.0.1:8787/probe.html?fake` 用模拟手柄；电脑上的 Chrome 也能通过 WebHID 连真 Joy-Con。页面日志写到 `logs/probe.log`，录制存到 `recordings/`。
+先跑一次 `bash scripts/fetch-three.sh`。打开 `http://127.0.0.1:8787/game.html?replay=/fixtures/x8-throw-sheng.json` 用真实录制调游戏页；`probe.html?fake` 用模拟手柄调测试页，电脑上的 Chrome 也能通过 WebHID 连真 Joy-Con。页面日志写到 `logs/probe.log`，录制存到 `recordings/`。

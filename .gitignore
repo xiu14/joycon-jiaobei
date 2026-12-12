@@ -13,3 +13,4 @@ android/local.properties
 *.keystore
 *.jks
 signing.env
+web/vendor/

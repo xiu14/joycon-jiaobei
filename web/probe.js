@@ -6,6 +6,7 @@ import {
   NINTENDO_VID, SUBCMD, OUTPUT_REPORT_SUBCMD, ACC_G_PER_LSB, GYRO_DPS_PER_LSB,
   subcommandPayload, parseInputReport, parseDeviceInfo, sideFromProductId,
 } from './lib/joycon.js';
+import { connectNative } from './lib/native-source.js';
 
 const native = window.JoyConNative ?? null;
 
@@ -16,8 +17,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const num = (v, digits = 2) => (Number(v.toFixed(digits)) || 0).toFixed(digits).padStart(digits ? 6 : 5);
 const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
 
-const STANDARD_GRAVITY = 9.80665;
-const RAD_TO_DEG = 180 / Math.PI;
 const HISTORY_MS = 3000;
 const CHART_MAX_G = 4;
 const CHART_MAX_DPS = 2400;
@@ -95,14 +94,11 @@ function syncNativePads(list) {
     present.add(key);
     let pad = pads.get(key);
     if (!pad) {
-      // Android's input-device sensors deliver m/s² and rad/s (SensorInputMapper converts the
-      // kernel's g and °/s), but Sensor.maximumRange still reports the kernel ranges (7 g, 2299 °/s).
       pad = createPad({
         key, side: info.side, name: info.name, source: 'native',
-        gyroLimitDps: info.gyroMaxRange > 50 ? info.gyroMaxRange : info.gyroMaxRange * RAD_TO_DEG,
-        accLimitG: info.accMaxRange < 20 ? info.accMaxRange : info.accMaxRange / STANDARD_GRAVITY,
+        gyroLimitDps: info.gyroLimitDps, accLimitG: info.accLimitG,
       });
-      Object.assign(pad, { nativeId: info.id, nativeInfo: info, clockOffset: null, lastSensorMs: null, restChecked: false });
+      Object.assign(pad, { nativeInfo: info, restChecked: false });
       if (info.hasRumble) pad.rumble = (ms) => native.rumble(info.id, ms);
       log(`${pad.label} 接入：${info.name}`, info);
     } else if (!pad.connected) {
@@ -118,45 +114,16 @@ function syncNativePads(list) {
   }
 }
 
-// Sensor timestamps come from the controller's own clock (hid-nintendo spreads the three
-// samples of each Bluetooth report across the gap since the previous one), not from
-// elapsedRealtime. Map them onto performance.now() with the smallest observed delay,
-// which keeps the controller's spacing and never moves a sample into the future.
-function sensorToPageTime(pad, sensorMs, arrivedAt) {
-  if (pad.lastSensorMs !== null && sensorMs < pad.lastSensorMs - 1000) pad.clockOffset = null; // clock reset
-  pad.lastSensorMs = sensorMs;
-  const offset = arrivedAt - sensorMs;
-  if (pad.clockOffset === null || offset < pad.clockOffset) pad.clockOffset = offset;
-  return sensorMs + pad.clockOffset;
+function onNativeSample(id, t, a, g, sensorMs, counts) {
+  const pad = pads.get(`native-${id}`);
+  if (!pad) return;
+  pad.eventCounts = counts;
+  if (!pad.restChecked && Math.hypot(g[0], g[1], g[2]) < 5) {
+    pad.restChecked = true;
+    log(`${pad.label} 静止时 |a|=${Math.hypot(a[0], a[1], a[2]).toFixed(3)} g（应接近 1）`);
+  }
+  ingest(pad, t, a, g, sensorMs);
 }
-
-function logRestGravity(pad, a, g) {
-  if (pad.restChecked) return;
-  if (Math.hypot(g[0], g[1], g[2]) > 5) return;
-  pad.restChecked = true;
-  log(`${pad.label} 静止时 |a|=${Math.hypot(a[0], a[1], a[2]).toFixed(3)} g（应接近 1）`);
-}
-
-window.JoyConNativeEvents = {
-  onPads(list) {
-    syncNativePads(list);
-  },
-  onBatch(batch) {
-    const now = performance.now();
-    for (const p of batch.pads) {
-      const pad = pads.get(`native-${p.id}`);
-      if (!pad) continue;
-      pad.eventCounts = { acc: p.acc, gyro: p.gyro };
-      for (const s of p.s) {
-        const sensorMs = s[0] / 1e6;
-        const a = [s[1] / STANDARD_GRAVITY, s[2] / STANDARD_GRAVITY, s[3] / STANDARD_GRAVITY];
-        const g = [s[4] * RAD_TO_DEG, s[5] * RAD_TO_DEG, s[6] * RAD_TO_DEG];
-        logRestGravity(pad, a, g);
-        ingest(pad, sensorToPageTime(pad, sensorMs, now), a, g, sensorMs);
-      }
-    }
-  },
-};
 
 // ---------------------------------------------------------------- WebHID source (desktop browser)
 
@@ -503,7 +470,7 @@ if (native) {
   $('appActions').hidden = false;
   $('checkUpdate').addEventListener('click', () => native.checkUpdate());
   $('releases').addEventListener('click', () => native.openReleases());
-  syncNativePads(JSON.parse(native.pads()));
+  connectNative(native, { onPads: syncNativePads, onSample: onNativeSample });
 } else {
   $('env').textContent = `安全上下文 ${isSecureContext ? '有' : '没有'} · WebHID ${'hid' in navigator ? '有' : '没有'}`;
   $('add').addEventListener('click', () => requestDevices([{ vendorId: NINTENDO_VID }]));

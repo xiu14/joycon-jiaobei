@@ -4,6 +4,7 @@
 Serves web/ and stores what the phone sends back:
   POST /api/log  -> appended to logs/probe.log
   POST /api/rec  -> saved as recordings/rec-<time>.json
+  GET /fixtures/<name> -> tests/fixtures/<name>
 
 Binds 127.0.0.1 only; the phone reaches it through `adb reverse`.
 """
@@ -17,11 +18,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 RECORDINGS = ROOT / "recordings"
+FIXTURES = ROOT / "tests" / "fixtures"
 LOGS = ROOT / "logs"
 MAX_BODY = 20 * 1024 * 1024
 
 
 class Handler(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        # /fixtures/<name> serves test recordings, e.g. game.html?replay=/fixtures/x8-throw-sheng.json
+        if path.startswith("/fixtures/"):
+            name = Path(path.split("?", 1)[0]).name
+            return str(FIXTURES / name)
+        return super().translate_path(path)
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
