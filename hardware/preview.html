@@ -21,7 +21,8 @@ const LABELS = {
   'flat-up': '平面朝上',
   'convex-up': '凸面朝上',
   port: '底端尖角：插头槽',
-  straight: '直边：插头槽和两个针孔',
+  straight: '直边：插头侧口和两个针孔',
+  top: '俯视',
 };
 document.getElementById('label').textContent = LABELS[view] || view;
 
@@ -132,18 +133,23 @@ if (view === 'pause') {
   world.add(flip);
   camera.position.set(170, 190, 230);
   camera.lookAt(0, 52, 0);
+} else if (view === 'top') {
+  world.add(shell);
+  world.position.y = -Z_BOT;
+  camera.position.set(0, 330, 12);
+  camera.lookAt(0, 0, -20);
 } else if (view === 'flat-up' || view === 'straight' || view === 'port') {
   world.add(shell);
   world.position.y = -Z_BOT;
   if (view === 'flat-up') {
-    camera.position.set(110, 125, -175);
-    camera.lookAt(0, 10, -28);
+    camera.position.set(150, 165, -235);
+    camera.lookAt(0, 8, -25);
   } else if (view === 'straight') {
-    camera.position.set(-40, 60, 170);
-    camera.lookAt(-5, 18, -5);
+    camera.position.set(-60, 75, 200);
+    camera.lookAt(-10, 18, -5);
   } else {
-    camera.position.set(-120, 45, 70);
-    camera.lookAt(-60, 18, 5);
+    camera.position.set(-95, 50, 95);
+    camera.lookAt(-62, 18, 8);
     camera.fov = 26;
   }
 } else if (view === 'convex-up') {
@@ -152,8 +158,8 @@ if (view === 'pause') {
   flip.add(shell);
   world.add(flip);
   world.position.y = Z_TOP;
-  camera.position.set(110, 120, 170);
-  camera.lookAt(0, 12, 28);
+  camera.position.set(150, 160, 230);
+  camera.lookAt(0, 10, 25);
 }
 camera.updateProjectionMatrix();
 renderer.render(scene, camera);

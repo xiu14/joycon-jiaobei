@@ -61,7 +61,8 @@ PLUG_LEN = 28.0        # how much of the rail it covers, from the bottom end
 PLUG_FIT = 0.4
 RIB = 0.6              # break-away rib that lets the channel roof bridge; snap off at the pause
 PIN_D = 2.0
-PORT_X = -(JC_LEN / 2 + FIT + 0.5)  # where the channel turns into an open notch at the tip
+PORT_X = -(JC_LEN / 2 + FIT + 0.5)  # the side port starts just past the Joy-Con's bottom end ...
+SIDE_SLOT = 16.0       # ... and is this long (the plug goes in sideways here, then slides along the rail)
 WAKE_FROM_TOP = 22.0   # SL/SR button nearest the top
 SYNC_FROM_TOP = 53.0
 
@@ -72,6 +73,8 @@ HALF_B = 64.0          # height from the straight side
 TIP_R = 26.0           # rounding of the tips (must exceed DOME_IN); fuller ends keep the Joy-Con corners covered
 DOME_IN = 12.0         # how far the back curves in by the bottom
 STRAIGHT_ROUND = 4.0   # the straight side only starts curving in this far down the back
+HORN_TIP_X = 86.0      # pointed tips along the straight side (<= HALF_A: plain round ends)
+HORN_FLANK_R = 0.0     # the edge from each tip up to the round end curves in with this radius (0: straight)
 
 MIN_WALL = 1.8
 HERE = Path(__file__).resolve().parent
@@ -115,6 +118,56 @@ def plan_wire(y_in: float = Y_IN, half_b: float = HALF_B) -> cq.Wire:
     )
 
 
+def horned_wire(y_in: float, half_b: float) -> cq.Wire:
+    """The half moon with pointed tips: the straight side runs on out to
+    +-HORN_TIP_X, and from each tip a straight edge rises tangent onto the
+    round end, which then joins the big arc. Only the tips are corners, so
+    inward offsets keep the same edges."""
+    if HORN_TIP_X <= HALF_A:
+        return plan_wire(y_in, half_b)
+    u, r = HALF_A - TIP_R, TIP_R
+    v = half_b - r
+    big_r = (u * u + v * v - r * r) / (2 * (v - r))
+    cy = half_b - big_r
+    a2 = math.atan2(r - cy, u)                     # where the big arc meets the round end
+    if HORN_FLANK_R > 0:
+        # Concave flank: a circle of radius HORN_FLANK_R through the tip,
+        # touching the round end from outside.
+        rf = HORN_FLANK_R
+        px, py, cx0, cy0 = HORN_TIP_X, 0.0, u, r
+        dd = math.hypot(cx0 - px, cy0 - py)
+        # centre F: |F - P| = rf and |F - C| = rf + r; take the one up and to the right
+        a = (rf * rf - (rf + r) ** 2 + dd * dd) / (2 * dd)
+        h = math.sqrt(max(rf * rf - a * a, 0.0))
+        bx, by = px + a * (cx0 - px) / dd, py + a * (cy0 - py) / dd
+        cands = [(bx + h * (cy0 - py) / dd, by - h * (cx0 - px) / dd), (bx - h * (cy0 - py) / dd, by + h * (cx0 - px) / dd)]
+        fx, fy = max(cands, key=lambda c: c[1])
+        tx, ty = cx0 + r * (fx - cx0) / (rf + r), cy0 + r * (fy - cy0) / (rf + r)
+        ap, at_f = math.atan2(py - fy, px - fx), math.atan2(ty - fy, tx - fx)
+        am_f = (ap + at_f) / 2
+        flank_mid = (fx + rf * math.cos(am_f), fy + rf * math.sin(am_f))
+    else:
+        dx, dy = u - HORN_TIP_X, r                 # tip -> centre of the round end
+        d = math.hypot(dx, dy)
+        a1 = math.atan2(dy, dx) - math.asin(r / d)  # upper tangent from the tip
+        length = math.sqrt(d * d - r * r)
+        tx, ty = HORN_TIP_X + length * math.cos(a1), length * math.sin(a1)
+        flank_mid = None
+    at = math.atan2(ty - r, tx - u)
+    assert at < a2, "tip tangent must land below where the big arc joins"
+    am = (at + a2) / 2
+    mx, my = u + r * math.cos(am), r + r * math.sin(am)
+    ex, ey = u + r * math.cos(a2), r + r * math.sin(a2)
+    y = y_in
+    wp = cq.Workplane("XY").moveTo(-HORN_TIP_X, y).lineTo(HORN_TIP_X, y)
+    wp = wp.threePointArc((flank_mid[0], y + flank_mid[1]), (tx, y + ty)) if flank_mid else wp.lineTo(tx, y + ty)
+    wp = (wp.threePointArc((mx, y + my), (ex, y + ey))
+          .threePointArc((0, y + half_b), (-ex, y + ey))
+          .threePointArc((-mx, y + my), (-tx, y + ty)))
+    wp = wp.threePointArc((-flank_mid[0], y + flank_mid[1]), (-HORN_TIP_X, y)) if flank_mid else wp.close()
+    return wp.close().wires().val() if flank_mid else wp.wires().val()
+
+
 def pocket_wire(inset: float = 0.0, rail_r: float = JC_RAIL_R, outer_r: float = JC_OUTER_R) -> cq.Wire:
     """Joy-Con outline: square-ish on the rail side, rounded outer corners."""
     x0, x1, y0, y1 = -POCKET_X, POCKET_X, POCKET_Y0, POCKET_Y1
@@ -155,7 +208,7 @@ def exterior() -> cq.Shape:
     a half moon whose straight side lies STRAIGHT_ROUND further out, then cut
     flat, so the straight side stays upright down past the Joy-Con and only
     rounds off near the bottom."""
-    plan = plan_wire(Y_IN - STRAIGHT_ROUND, HALF_B + STRAIGHT_ROUND)
+    plan = horned_wire(Y_IN - STRAIGHT_ROUND, HALF_B + STRAIGHT_ROUND)
     depth = Z_TOP - Z_BOT
     sections = []
     n = 10
@@ -180,15 +233,17 @@ def cavity() -> cq.Shape:
 
 
 def channel() -> cq.Shape:
-    """Plug channel along the rail from the bottom end. Past PORT_X the tip
-    has already curved away from the straight side, so the channel opens
-    into a clean notch there instead of leaving a paper-thin sliver."""
+    """Plug channel along the rail from the bottom end. Just past the
+    Joy-Con it opens sideways through the straight side (a SIDE_SLOT-long
+    port at the root of the tip): put the plug in there, then push it along
+    the rail. The tip beyond stays solid."""
     half = PLUG_W / 2 + PLUG_FIT
-    tunnel = box(-HALF_A - 5, -POCKET_X + PLUG_LEN + PLUG_FIT,
+    x0 = PORT_X - SIDE_SLOT
+    tunnel = box(x0, -POCKET_X + PLUG_LEN + PLUG_FIT,
                  POCKET_Y0 - PLUG_T - PLUG_FIT, POCKET_Y0 + 0.01,
                  RAIL_Z - half, RAIL_Z + half)
-    notch = box(-HALF_A - 5, PORT_X, Y_IN - 5, POCKET_Y0 + 0.01, RAIL_Z - half, RAIL_Z + half)
-    return tunnel.fuse(notch).clean()
+    port = box(x0, PORT_X, Y_IN - 5, POCKET_Y0 + 0.01, RAIL_Z - half, RAIL_Z + half)
+    return tunnel.fuse(port).clean()
 
 
 def rib() -> cq.Shape:
