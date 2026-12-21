@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>筊杯外壳预览</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #f3efe8; font: 14px system-ui, sans-serif; }
+  canvas { display: block; }
+  #label { position: fixed; left: 16px; top: 12px; color: #3b2f2a; font-size: 18px; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="label"></div>
+<script type="module">
+import * as THREE from '../web/vendor/three.js';
+
+// Views: ?view=exploded | assembled | section | section-end | flat-up | convex-up | frame
+const view = new URLSearchParams(location.search).get('view') || 'exploded';
+const LABELS = {
+  exploded: '拆开：底壳 / Joy-Con / 盖子',
+  assembled: '装好的样子',
+  section: '剖面（中间）',
+  'section-end': '剖面（靠近一端，扳机让位）',
+  'flat-up': '平面朝上落地',
+  'convex-up': '凸面朝上落地',
+  frame: '试装框',
+};
+document.getElementById('label').textContent = LABELS[view] || view;
+
+function parseStl(buf) {
+  const dv = new DataView(buf);
+  const n = dv.getUint32(80, true);
+  if (84 + n * 50 === buf.byteLength) {
+    const pos = new Float32Array(n * 9);
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 9; k++) pos[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
+    }
+    return pos;
+  }
+  const text = new TextDecoder().decode(buf);
+  const nums = [...text.matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].flatMap((m) => [+m[1], +m[2], +m[3]]);
+  return new Float32Array(nums);
+}
+
+async function load(name, material) {
+  const buf = await (await fetch(`out/${name}.stl?${Date.now()}`)).arrayBuffer();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(parseStl(buf), 3));
+  g.computeVertexNormals();
+  return new THREE.Mesh(g, material);
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.localClippingEnabled = true;
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf3efe8);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7d70, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(80, 200, 120);
+sun.castShadow = true;
+Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, far: 600 });
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0008;
+sun.shadow.normalBias = 0.6;
+scene.add(sun);
+
+const clip = [];
+if (view === 'section') clip.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0));
+if (view === 'section-end') clip.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 42));
+const red = new THREE.MeshStandardMaterial({ color: 0xb3261e, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: clip });
+const red2 = new THREE.MeshStandardMaterial({ color: 0xc8402f, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: clip });
+const pad = new THREE.MeshStandardMaterial({ color: 0x2b8fd6, roughness: 0.4, transparent: true, opacity: view.startsWith('section') ? 1 : 0.85, side: THREE.DoubleSide, clippingPlanes: clip });
+
+// CAD is z-up; three.js is y-up.
+const world = new THREE.Group();
+world.rotation.x = -Math.PI / 2;
+scene.add(world);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.ShadowMaterial({ opacity: 0.18 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const [base, lid, jc, frame] = await Promise.all([
+  load('base', red), load('lid', red2), load('joycon-proxy', pad), load('fit-frame', red),
+]);
+for (const m of [base, lid, jc, frame]) { m.castShadow = true; m.receiveShadow = true; }
+
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 1, 3000);
+const Z_BOT = -21.5, Z_TOP = 13.3;
+
+if (view === 'exploded') {
+  world.add(base, jc, lid);
+  jc.position.z = 30;
+  lid.position.z = 70;
+  world.position.y = -Z_BOT;
+  camera.position.set(185, 205, 240);
+  camera.lookAt(0, 50, 10);
+} else if (view === 'assembled') {
+  world.add(base, lid);
+  world.position.y = -Z_BOT;
+  camera.position.set(140, 115, 165);
+  camera.lookAt(0, 14, 18);
+} else if (view.startsWith('section')) {
+  world.add(base, lid, jc);
+  world.position.y = -Z_BOT;
+  const cx = view === 'section' ? 0 : 42;
+  camera.position.set(cx + 150, 40, 25);
+  camera.lookAt(cx, 17, 25);
+  camera.fov = 22;
+} else if (view === 'flat-up') {
+  world.add(base, lid);
+  world.position.y = -Z_BOT;
+  camera.position.set(130, 105, 150);
+  camera.lookAt(0, 12, 15);
+} else if (view === 'convex-up') {
+  world.add(base, lid);
+  world.rotation.x = Math.PI / 2;
+  world.position.y = Z_TOP;
+  camera.position.set(130, 105, 150);
+  camera.lookAt(0, 12, -15);
+} else if (view === 'frame') {
+  world.add(frame);
+  world.position.y = 5.5;
+  camera.position.set(90, 120, 135);
+  camera.lookAt(0, 0, 15);
+}
+camera.updateProjectionMatrix();
+renderer.render(scene, camera);
+window.previewReady = true;
+</script>
+</body>
+</html>
