@@ -13,8 +13,8 @@ from OCP.TopAbs import TopAbs_REVERSED
 import jiaobei_shell as J
 
 SCALE = 8.0  # px per mm
-CUTS = [(0.0, "中间截面 x = 0"), (44.0, "靠近一端 x = 44（扳机让位区）")]
-COLORS = {"base": "#b3261e", "lid": "#d9603f", "joycon": "#2b8fd6"}
+CUTS = [(-40.0, "靠底端：插头槽"), (0.0, "中间：针孔附近"), (40.0, "靠顶端：扳机让位")]
+COLORS = {"shell": "#a8743f", "plate": "#d8b27a", "joycon": "#2b8fd6"}
 
 
 def section_faces(shape: cq.Shape, x: float) -> list[cq.Face]:
@@ -40,13 +40,13 @@ def wire_path(w: cq.Wire, ox: float, oy: float) -> str:
 
 def main():
     parts = J.build()
-    shapes = {"base": parts["base"], "lid": parts["lid"], "joycon": J.joycon_proxy()}
-    panel_w = 80 * SCALE
-    w, h = int(panel_w * len(CUTS) + 40), int(60 * SCALE)
+    shapes = {"shell": parts["shell"], "plate": parts["plate"], "joycon": J.joycon_proxy()}
+    panel_w = 82 * SCALE
+    w, h = int(panel_w * len(CUTS) + 40), int(66 * SCALE)
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif">',
            f'<rect width="{w}" height="{h}" fill="#f3efe8"/>']
     for i, (x, title) in enumerate(CUTS):
-        ox, oy = 20 + i * panel_w + 12 * SCALE, 26 * SCALE
+        ox, oy = 20 + i * panel_w + 14 * SCALE, 24 * SCALE
         out.append(f'<text x="{20 + i * panel_w}" y="28" font-size="20" fill="#3b2f2a">{title}</text>')
         for name, shape in shapes.items():
             for f in section_faces(shape, x):
@@ -54,14 +54,15 @@ def main():
                 op = "0.55" if name == "joycon" else "1"
                 out.append(f'<path d="{d}" fill="{COLORS[name]}" fill-opacity="{op}" fill-rule="evenodd" stroke="#3b2f2a" stroke-width="0.8"/>')
         # 10 mm scale bar
-        sy = oy + 26 * SCALE
+        sy = oy + 31 * SCALE
         out.append(f'<line x1="{ox}" y1="{sy}" x2="{ox + 10 * SCALE}" y2="{sy}" stroke="#3b2f2a" stroke-width="3"/>')
         out.append(f'<text x="{ox + 10 * SCALE + 8}" y="{sy + 6}" font-size="16" fill="#3b2f2a">10 mm</text>')
-        out.append(f'<text x="{ox - 10 * SCALE}" y="{oy + 4}" font-size="14" fill="#6b5d55">滑轨侧</text>')
-        out.append(f'<text x="{ox + 54 * SCALE}" y="{oy + 4}" font-size="14" fill="#6b5d55">外侧</text>')
-    legend = [("底壳", "base"), ("盖子", "lid"), ("Joy-Con（示意）", "joycon")]
+        out.append(f'<text x="{ox - 13 * SCALE}" y="{oy - 15 * SCALE}" font-size="14" fill="#6b5d55">滑轨侧</text>')
+        out.append(f'<text x="{ox + 50 * SCALE}" y="{oy - 15 * SCALE}" font-size="14" fill="#6b5d55">外侧</text>')
+        out.append(f'<text x="{ox + 18 * SCALE}" y="{oy - 15 * SCALE}" font-size="14" fill="#6b5d55">↑ 平面</text>')
+    legend = [("筊杯（木质 PLA）", "shell"), ("垫板（暂停时放）", "plate"), ("Joy-Con（示意）", "joycon")]
     for k, (label, key) in enumerate(legend):
-        lx = 20 + k * 190
+        lx = 20 + k * 240
         out.append(f'<rect x="{lx}" y="{h - 34}" width="18" height="18" fill="{COLORS[key]}"/>')
         out.append(f'<text x="{lx + 26}" y="{h - 19}" font-size="16" fill="#3b2f2a">{label}</text>')
     out.append("</svg>")

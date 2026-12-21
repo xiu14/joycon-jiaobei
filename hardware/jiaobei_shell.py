@@ -1,19 +1,27 @@
-"""Parametric 3D-printable jiaobei (筊杯) shell for one Switch 1 Joy-Con.
+"""Parametric 3D-printable jiaobei (筊杯) that a Switch 1 Joy-Con is printed into.
 
-The Joy-Con lies button face up in a half-moon base with a rounded back; a
-flat lid snaps on top and covers the stick, so the shell lands like a real
-jiaobei: the lid is the flat side, the base is the convex side. The app
-already treats "button face up" as "flat side up".
+One piece per Joy-Con, printed flat face down. The print pauses once the
+walls reach the Joy-Con's back: drop the Joy-Con in button face down, lay the
+filler plate on its back, resume, and the rounded back closes over it. No
+seam, no lid. The flat side is the button-face side, which the app already
+counts as "flat side up".
 
-The shell is symmetric front to back, so the same two files fit the left
-and the right Joy-Con (turn the right one around). Print two sets.
+Charging: a Joy-Con direct-charging cable plug slides along the rail from
+the Joy-Con's bottom end. A channel from the jiaobei's bottom tip lets that
+plug in. Two pin holes in the straight side reach the rail buttons: one to
+wake the Joy-Con, one for the sync button.
 
-Coordinates (mm): x along the Joy-Con, y across it (rail side at y = 0,
-outer side at +y), z up; z = 0 is the Joy-Con's button face, which is also
-where the lid meets the base.
+Coordinates (mm, left Joy-Con): x along the Joy-Con (top, where ZL is, at
++x), y across it (rail at y = 0, outer side at +y), z up; z = 0 is the
+Joy-Con's button face. The flat side of the jiaobei is at z = Z_TOP; in the
+printer it is z' = Z_TOP - z. The right shell is the left one mirrored in y.
+
+Plug and button positions are estimates from product photos: measure the
+real plug and adjust the PLUG_* / *_FROM_TOP values.
 
 Run:  hardware/.venv/bin/python hardware/jiaobei_shell.py
-Out:  hardware/out/{base,lid,fit-frame,joycon-proxy}.stl
+Out:  hardware/out/print/*.stl   (print orientation, flat side on the bed)
+      hardware/out/preview/*.stl (model coordinates, for preview.html)
 """
 
 from __future__ import annotations
@@ -24,72 +32,82 @@ from pathlib import Path
 import cadquery as cq
 
 # --- Joy-Con (public figures: 102 x 35.9 x 13.9 body, 28.4 from stick tip
-# to the ZL/ZR bulge). How that 14.5 splits between stick and trigger is
-# not published, so both zones below are generous.
+# to the ZL/ZR bulge). How that 14.5 splits between stick and trigger is not
+# published, so both zones are generous.
 JC_LEN = 102.0
 JC_WID = 35.9
 JC_BODY = 13.9
 JC_OUTER_R = 10.0      # outer corners; the pocket must not be rounder than the real part
 JC_RAIL_R = 1.0
-JC_BACK_EDGE_R = 4.0   # rounding of the pocket's back edges (not on the rail side)
-
 FIT = 0.3              # clearance per side around the body
-STICK_ZONE = 11.5      # room above the button face (stick, buttons)
-TRIGGER_ZONE = 5.5     # extra depth at both ends of the back for ZL/ZR
-TRIGGER_LEN = 28.0     # how far from each end that extra depth reaches
-TRIGGER_CORNER_R = 16.0  # the relief stays out of the very corner, where the back curves in
 
-# --- Shell
-RAIL_WALL = 6.5        # straight (rail) side; thick because the back also curves in here
-FLOOR = 1.8            # under the deepest part of the pocket
-LID_TOP = 1.8          # above the stick zone
-RIM_OVERLAP = 1.5      # how far the lid's underside overlaps the button face edge
-HALF_A = 74.0          # half-moon outline: half length
-HALF_B = 61.0          # half-moon outline: height from the straight side
-TIP_R = 10.0           # rounding of the two tips of the half moon
-DOME_START = 6.0       # back stays vertical for this far below z = 0
-DOME_INSET = 6.0       # how far the back curves in by the bottom (<= 45 deg overhang)
-SKIRT = 1.6            # lid skirt that wraps over the base's top
-SKIRT_H = 4.0
-SNAP = 0.35            # snap bead on the base / groove in the skirt
-SNAP_Z = (-2.6, -1.6)
-SKIRT_FIT = 0.1
-WINDOW_X = 38.0        # half length of the window over the rail (sync button, LEDs)
-WINDOW_Z = (-11.5, -5.5)
-LID_EDGE_R = 2.0
+STICK_ZONE = 11.6      # room above the button face (stick, buttons)
+TOP_SKIN = 1.8         # flat side, under the stick zone
+RIM_OVERLAP = 1.5      # the button face rests on this ledge around the stick zone
+TRIGGER_ZONE = 5.4     # room behind the back for ZL / ZR (top end only)
+TRIGGER_LEN = 28.0     # how far from the top end that room reaches
+PLATE_CAP = 1.0        # filler plate thickness over the trigger
+PLATE_GAP = 0.2        # plate top sits this far under the pause height
+PLATE_FIT = 0.25
+POCKET_CHAMFER = 4.0   # bottom edges of the cavity (and the plate), 45 deg
+PLATE_CORNER_R = 5.0   # below the Joy-Con only the plate sits, so its rail-side corners can be round
+UNDER_OUTER_R = 18.0   # ... and its outer corners rounder still, away from the curved back
+FLOOR = 2.0            # printed over the plate after the pause
 
-MIN_WALL = 1.6
-OUT = Path(__file__).resolve().parent / "out"
+# --- Charging plug (estimated) and rail buttons (estimated)
+PLUG_W = 12.0          # across the rail (along z)
+PLUG_T = 8.0           # how far it sticks out beyond the rail
+PLUG_LEN = 28.0        # how much of the rail it covers, from the bottom end
+PLUG_FIT = 0.4
+RIB = 0.6              # break-away rib that lets the channel roof bridge; snap off at the pause
+PIN_D = 2.0
+PORT_X = -(JC_LEN / 2 + FIT + 0.5)  # where the channel turns into an open notch at the tip
+WAKE_FROM_TOP = 22.0   # SL/SR button nearest the top
+SYNC_FROM_TOP = 53.0
+
+# --- Outline
+RAIL_WALL = PLUG_T + PLUG_FIT + 2.4
+HALF_A = 74.0          # half length
+HALF_B = 64.0          # height from the straight side
+TIP_R = 26.0           # rounding of the tips (must exceed DOME_IN); fuller ends keep the Joy-Con corners covered
+DOME_IN = 12.0         # how far the back curves in by the bottom
+STRAIGHT_ROUND = 4.0   # the straight side only starts curving in this far down the back
+
+MIN_WALL = 1.8
+HERE = Path(__file__).resolve().parent
+OUT = HERE / "out"
 
 POCKET_X = JC_LEN / 2 + FIT
 POCKET_Y0 = -FIT
 POCKET_Y1 = JC_WID + FIT
-POCKET_Z = -(JC_BODY + FIT)
-RELIEF_Z = POCKET_Z - TRIGGER_ZONE
-Z_BOT = RELIEF_Z - FLOOR
-Z_TOP = STICK_ZONE + LID_TOP
+POCKET_Z = -(JC_BODY + FIT)                    # Joy-Con back
+Z_PAUSE = POCKET_Z - TRIGGER_ZONE - PLATE_CAP  # cavity bottom = pause height
+Z_BOT = Z_PAUSE - FLOOR
+Z_TOP = STICK_ZONE + TOP_SKIN
 Y_IN = POCKET_Y0 - RAIL_WALL
+RAIL_Z = -JC_BODY / 2
+PAUSE_HEIGHT = Z_TOP - Z_PAUSE                 # in the printer
 
 
-def plan_wire() -> cq.Wire:
-    """Half-moon outline built only from tangent arcs and a line, so inward
-    offsets stay arcs: a straight side, rounded tips (radius TIP_R) and one
-    big arc over the top. HALF_A is the half length, HALF_B the height."""
-    u, v = HALF_A - TIP_R, HALF_B - TIP_R
+def plan_wire(y_in: float = Y_IN, half_b: float = HALF_B) -> cq.Wire:
+    """Half-moon outline from tangent arcs and one line, so inward offsets
+    stay arcs: a straight side, rounded tips (TIP_R) and one big arc over
+    the top. Full tips keep the Joy-Con's corners well inside the curved back."""
+    u, v = HALF_A - TIP_R, half_b - TIP_R
     big_r = (u * u + v * v - TIP_R * TIP_R) / (2 * (v - TIP_R))
-    cy = HALF_B - big_r                      # centre of the big arc (relative to Y_IN)
+    cy = half_b - big_r
     dx, dy = u, TIP_R - cy
     n = math.hypot(dx, dy)
-    tx, ty = u + TIP_R * dx / n, TIP_R + TIP_R * dy / n   # tangent point, right tip
+    tx, ty = u + TIP_R * dx / n, TIP_R + TIP_R * dy / n
     a_mid = (math.atan2(dy, dx) - math.pi / 2) / 2
     mx, my = u + TIP_R * math.cos(a_mid), TIP_R + TIP_R * math.sin(a_mid)
-    y = Y_IN
+    y = y_in
     return (
         cq.Workplane("XY")
         .moveTo(-u, y)
         .lineTo(u, y)
         .threePointArc((mx, y + my), (tx, y + ty))
-        .threePointArc((0, y + HALF_B), (-tx, y + ty))
+        .threePointArc((0, y + half_b), (-tx, y + ty))
         .threePointArc((-mx, y + my), (-u, y))
         .close()
         .wires()
@@ -97,10 +115,10 @@ def plan_wire() -> cq.Wire:
     )
 
 
-def pocket_wire(inset: float = 0.0, outer_r: float = JC_OUTER_R) -> cq.Wire:
+def pocket_wire(inset: float = 0.0, rail_r: float = JC_RAIL_R, outer_r: float = JC_OUTER_R) -> cq.Wire:
     """Joy-Con outline: square-ish on the rail side, rounded outer corners."""
     x0, x1, y0, y1 = -POCKET_X, POCKET_X, POCKET_Y0, POCKET_Y1
-    rr, ro = JC_RAIL_R, outer_r
+    rr, ro = rail_r, outer_r
     w = (
         cq.Workplane("XY")
         .moveTo(x0 + rr, y0)
@@ -124,114 +142,156 @@ def prism(wire: cq.Wire, z0: float, z1: float) -> cq.Solid:
     return cq.Solid.extrudeLinear(face.translate((0, 0, z0)), cq.Vector(0, 0, z1 - z0))
 
 
-def ring(outer: cq.Wire, inner: cq.Wire, z0: float, z1: float) -> cq.Shape:
-    return prism(outer, z0, z1).cut(prism(inner, z0 - 0.01, z1 + 0.01))
-
-
-def offset(wire: cq.Wire, d: float) -> cq.Wire:
-    return wire.offset2D(d, "arc")[0]
-
-
-def dome_inset(depth: float, total: float) -> float:
-    """Circular arc from vertical, sized to curve in DOME_INSET over `total`."""
-    theta = 2 * math.atan2(DOME_INSET, total)
-    assert math.degrees(theta) <= 45.0, "back would overhang more than 45 degrees"
-    r = total / math.sin(theta)
-    return r * (1 - math.cos(math.asin(min(depth / r, 1.0))))
-
-
-def exterior() -> cq.Shape:
-    plan = plan_wire()
-    upper = prism(plan, -DOME_START, 0)
-    total = -DOME_START - Z_BOT
-    sections = []
-    for i in range(9):
-        depth = total * i / 8
-        z = -DOME_START - depth
-        w = offset(plan, -dome_inset(depth, total)) if depth else plan
-        sections.append(w.translate((0, 0, z)))
-    lower = cq.Solid.makeLoft(sections, ruled=False)
-    return upper.fuse(lower).clean()
+def box(x0, x1, y0, y1, z0, z1) -> cq.Solid:
+    return cq.Solid.makeBox(x1 - x0, y1 - y0, z1 - z0, cq.Vector(x0, y0, z0))
 
 
 def edges_where(shape: cq.Shape, pred) -> list[cq.Edge]:
     return [e for e in shape.Edges() if pred(e.Center())]
 
 
-def pocket_tool() -> cq.Shape:
-    main = prism(pocket_wire(), POCKET_Z, 0.5)
-    bottom = edges_where(main, lambda c: abs(c.z - POCKET_Z) < 1e-3 and c.y > POCKET_Y0 + 0.5)
-    main = main.fillet(JC_BACK_EDGE_R, bottom)
-    ends = prism(pocket_wire(outer_r=TRIGGER_CORNER_R), RELIEF_Z, POCKET_Z + 1)
-    for sign in (1, -1):
-        x0 = POCKET_X - TRIGGER_LEN if sign > 0 else -POCKET_X - 10
-        box = cq.Solid.makeBox(TRIGGER_LEN + 10, 100, 100, cq.Vector(x0, -50, -50))
-        end = ends.intersect(box)
-        bottom = edges_where(end, lambda c: abs(c.z - RELIEF_Z) < 1e-3 and c.y > POCKET_Y0 + 0.5)
-        end = end.fillet(JC_BACK_EDGE_R, bottom)
-        main = main.fuse(end)
-    return main.clean()
+def exterior() -> cq.Shape:
+    """Flat side on top, back curving in like a quarter ellipse. Lofted from
+    a half moon whose straight side lies STRAIGHT_ROUND further out, then cut
+    flat, so the straight side stays upright down past the Joy-Con and only
+    rounds off near the bottom."""
+    plan = plan_wire(Y_IN - STRAIGHT_ROUND, HALF_B + STRAIGHT_ROUND)
+    depth = Z_TOP - Z_BOT
+    sections = []
+    n = 10
+    for i in range(n + 1):
+        t = math.pi / 2 * i / n
+        z = Z_TOP - depth * math.sin(t)
+        inset = DOME_IN * (1 - math.cos(t))
+        w = plan.offset2D(-inset, "arc")[0] if inset > 1e-6 else plan
+        sections.append(w.translate((0, 0, z)))
+    solid = cq.Solid.makeLoft(sections, ruled=False)
+    cut = box(-200, 200, Y_IN, 200, -100, 100)
+    return solid.intersect(cut).clean()
 
 
-def build():
-    plan = plan_wire()
-    ext = exterior()
+def cavity() -> cq.Shape:
+    """Joy-Con pocket (down to the pause height) plus the stick zone."""
+    pocket = prism(pocket_wire(), POCKET_Z, 0.01)
+    under = prism(pocket_wire(rail_r=PLATE_CORNER_R, outer_r=UNDER_OUTER_R), Z_PAUSE, POCKET_Z + 0.01)
+    under = under.chamfer(POCKET_CHAMFER, None, edges_where(under, lambda c: abs(c.z - Z_PAUSE) < 1e-3))
+    stick = prism(pocket_wire(RIM_OVERLAP), -0.01, STICK_ZONE)
+    return pocket.fuse(under).fuse(stick).clean()
 
-    rebate = offset(plan, -(SKIRT + SKIRT_FIT))
-    base = ext.cut(pocket_tool())
-    base = base.cut(ring(plan, rebate, -SKIRT_H, 0.5))
-    base = base.fuse(ring(offset(rebate, SNAP), rebate, *SNAP_Z)).clean()
-    window = cq.Solid.makeBox(2 * WINDOW_X, RAIL_WALL + 2, WINDOW_Z[1] - WINDOW_Z[0],
-                              cq.Vector(-WINDOW_X, Y_IN - 1, WINDOW_Z[0]))
-    window = window.fillet(1.5, edges_where(window, lambda c: abs(c.y - (Y_IN - 1 + (RAIL_WALL + 2) / 2)) < 1e-3))
-    base = base.cut(window).clean()
 
-    lid = prism(plan, 0, Z_TOP)
-    lid = lid.fillet(LID_EDGE_R, edges_where(lid, lambda c: abs(c.z - Z_TOP) < 1e-3))
-    skirt_in = offset(plan, -SKIRT)
-    lid = lid.fuse(ring(plan, skirt_in, -SKIRT_H, 0.01))
-    lid = lid.cut(prism(pocket_wire(RIM_OVERLAP), 0, STICK_ZONE))
-    lid = lid.cut(ring(offset(skirt_in, SNAP + SKIRT_FIT), skirt_in, SNAP_Z[0] - 0.1, SNAP_Z[1] + 0.1)).clean()
+def channel() -> cq.Shape:
+    """Plug channel along the rail from the bottom end. Past PORT_X the tip
+    has already curved away from the straight side, so the channel opens
+    into a clean notch there instead of leaving a paper-thin sliver."""
+    half = PLUG_W / 2 + PLUG_FIT
+    tunnel = box(-HALF_A - 5, -POCKET_X + PLUG_LEN + PLUG_FIT,
+                 POCKET_Y0 - PLUG_T - PLUG_FIT, POCKET_Y0 + 0.01,
+                 RAIL_Z - half, RAIL_Z + half)
+    notch = box(-HALF_A - 5, PORT_X, Y_IN - 5, POCKET_Y0 + 0.01, RAIL_Z - half, RAIL_Z + half)
+    return tunnel.fuse(notch).clean()
 
-    frame = base.intersect(cq.Solid.makeBox(400, 400, 6, cq.Vector(-200, -200, -5.5)))
 
-    return {"base": base, "lid": lid, "fit-frame": frame}
+def rib() -> cq.Shape:
+    half = PLUG_W / 2 + PLUG_FIT
+    return box(-POCKET_X, -POCKET_X + PLUG_LEN + PLUG_FIT, POCKET_Y0 - RIB, POCKET_Y0,
+               RAIL_Z - half, RAIL_Z + half)
+
+
+def pins() -> cq.Shape:
+    out = None
+    for from_top in (WAKE_FROM_TOP, SYNC_FROM_TOP):
+        c = cq.Solid.makeCylinder(PIN_D / 2, RAIL_WALL + 2, cq.Vector(POCKET_X - from_top, Y_IN - 1, RAIL_Z),
+                                  cq.Vector(0, 1, 0))
+        out = c if out is None else out.fuse(c)
+    return out
+
+
+def plate() -> cq.Shape:
+    """Filler plate laid on the Joy-Con's back at the pause, so the print
+    resumes on a flat surface instead of bridging over the Joy-Con."""
+    z0 = Z_PAUSE + PLATE_GAP
+    p = prism(pocket_wire(PLATE_FIT, PLATE_CORNER_R, UNDER_OUTER_R), z0, POCKET_Z)
+    p = p.chamfer(POCKET_CHAMFER, None, edges_where(p, lambda c: abs(c.z - z0) < 1e-3))
+    trig = box(POCKET_X - TRIGGER_LEN, POCKET_X + 1, -50, 100, POCKET_Z - TRIGGER_ZONE, POCKET_Z + 1)
+    return p.cut(trig).clean()
+
+
+def build() -> dict[str, cq.Shape]:
+    shell = exterior().cut(cavity()).cut(channel()).cut(pins()).fuse(rib()).clean()
+    return {"shell": shell, "plate": plate()}
 
 
 def joycon_proxy() -> cq.Shape:
-    """Rough Joy-Con stand-in for previews only."""
+    """Rough left Joy-Con for previews only (stick near the top, ZL bulge on the back)."""
     body = prism(pocket_wire(FIT), -JC_BODY, 0)
-    stick = cq.Solid.makeCylinder(7.5, 10, cq.Vector(0, 18, 0))
-    stem = cq.Solid.makeCylinder(4, 10, cq.Vector(0, 18, 0))
+    stem = cq.Solid.makeCylinder(4, 8, cq.Vector(18, 18, 0))
+    cap = cq.Solid.makeCylinder(7.5, 2.5, cq.Vector(18, 18, 8))
     trig = prism(pocket_wire(FIT + 3), -JC_BODY - 4.5, -JC_BODY + 0.1).intersect(
-        cq.Solid.makeBox(20, 100, 100, cq.Vector(JC_LEN / 2 - 20, -50, -50)))
-    return body.fuse(stem.intersect(cq.Solid.makeBox(100, 100, 8, cq.Vector(-50, -32, 0)))).fuse(
-        stick.translate((0, 0, 8)).intersect(cq.Solid.makeBox(100, 100, 2.5, cq.Vector(-50, -32, 8)))).fuse(trig)
+        box(JC_LEN / 2 - 20, 100, -50, 100, -50, 50))
+    return body.fuse(stem).fuse(cap).fuse(trig).clean()
 
 
-def min_wall(base: cq.Shape) -> float:
-    """Smallest distance between the outside and the pocket (the window is a deliberate hole)."""
-    ext_faces = cq.Compound.makeCompound([f for f in exterior().Faces() if abs(f.Center().z) > 1e-3])
-    tool = pocket_tool()
-    pocket_faces = cq.Compound.makeCompound(tool.Faces())
-    return ext_faces.distance(pocket_faces)
+def to_print(shape: cq.Shape) -> cq.Shape:
+    """Flat side down on the bed."""
+    s = shape.rotate((0, 0, 0), (1, 0, 0), 180)
+    return s.translate((0, 0, -s.BoundingBox().zmin))
+
+
+def on_bed(shape: cq.Shape) -> cq.Shape:
+    return shape.translate((0, 0, -shape.BoundingBox().zmin))
+
+
+def mirror_r(shape: cq.Shape) -> cq.Shape:
+    return shape.mirror("XZ")
+
+
+def min_wall() -> float:
+    ext = cq.Compound.makeCompound(
+        [f for f in exterior().Faces() if not (abs(f.Center().y - Y_IN) < 1e-3 and abs(f.normalAt().y) > 0.99)])
+    cav = cq.Compound.makeCompound(cavity().Faces())
+    straight = cq.Compound.makeCompound(
+        [f for f in exterior().Faces() if abs(f.Center().y - Y_IN) < 1e-3 and abs(f.normalAt().y) > 0.99])
+    # The channel deliberately opens at the tip; check the part along the Joy-Con.
+    chan = cq.Compound.makeCompound(channel().intersect(box(PORT_X, 0, -50, 50, -50, 50)).Faces())
+    return min(ext.distance(cav), ext.distance(chan), straight.distance(cav))
+
+
+def export(shape: cq.Shape, path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assert shape.isValid(), f"{path.name} is not a valid solid"
+    cq.exporters.export(shape, str(path), tolerance=0.05, angularTolerance=0.1)
 
 
 def main():
-    OUT.mkdir(exist_ok=True)
     parts = build()
-    for name, shape in parts.items():
-        assert shape.isValid(), f"{name} is not a valid solid"
-        cq.exporters.export(shape, str(OUT / f"{name}.stl"), tolerance=0.05, angularTolerance=0.1)
-    cq.exporters.export(joycon_proxy(), str(OUT / "joycon-proxy.stl"), tolerance=0.1)
+    shell, pl = parts["shell"], parts["plate"]
 
-    wall = min_wall(parts["base"])
-    bb = parts["base"].fuse(parts["lid"]).BoundingBox()
-    print(f"size {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm (assembled)")
-    for name, shape in parts.items():
-        v = shape.Volume() / 1000
-        print(f"{name:10s} {v:6.1f} cm3  solid TPU {v * 1.21:5.1f} g")
-    print(f"thinnest base wall around the pocket: {wall:.2f} mm")
+    export(shell, OUT / "preview" / "shell.stl")
+    export(pl, OUT / "preview" / "plate.stl")
+    export(joycon_proxy(), OUT / "preview" / "joycon.stl")
+
+    export(to_print(shell), OUT / "print" / "shell-L.stl")
+    export(to_print(mirror_r(shell)), OUT / "print" / "shell-R.stl")
+    export(on_bed(pl), OUT / "print" / "plate-L.stl")
+    export(on_bed(mirror_r(pl)), OUT / "print" / "plate-R.stl")
+
+    # Fit tests: a thin ring at the face ledge (does the outline fit?) and
+    # the bottom end up to the pause height (does the plug reach the rail?).
+    ring = shell.intersect(box(-200, 200, -200, 200, -3, 1.5))
+    export(on_bed(to_print(ring)), OUT / "print" / "test-outline-L.stl")
+    end = shell.intersect(box(-200, -POCKET_X + PLUG_LEN + 12, -200, 200, Z_PAUSE, 100))
+    export(to_print(end), OUT / "print" / "test-plug-L.stl")
+
+    bb = shell.BoundingBox()
+    print(f"size {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm")
+    print(f"pause at {PAUSE_HEIGHT:.2f} mm (print height), plate top {PAUSE_HEIGHT - PLATE_GAP:.2f}")
+    for name, s in (("shell", shell), ("plate", pl), ("outline test", ring), ("plug test", end)):
+        v, a = s.Volume(), s.Area()
+        skin = min(v, a * 1.2)
+        g = (skin + (v - skin) * 0.15) * 1.2 / 1000
+        print(f"{name:12s} solid {v / 1000:5.1f} cm3, ~{g:4.0f} g wood PLA (1.2 mm walls, 15% infill)")
+    wall = min_wall()
+    print(f"thinnest wall: {wall:.2f} mm")
     assert wall >= MIN_WALL - 1e-6, f"wall {wall:.2f} < {MIN_WALL}"
 
 

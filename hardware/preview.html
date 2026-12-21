@@ -14,16 +14,14 @@
 <script type="module">
 import * as THREE from '../web/vendor/three.js';
 
-// Views: ?view=exploded | assembled | section | section-end | flat-up | convex-up | frame
-const view = new URLSearchParams(location.search).get('view') || 'exploded';
+// Views: ?view=pause | flat-up | convex-up | port | straight
+const view = new URLSearchParams(location.search).get('view') || 'pause';
 const LABELS = {
-  exploded: '拆开：底壳 / Joy-Con / 盖子',
-  assembled: '装好的样子',
-  section: '剖面（中间）',
-  'section-end': '剖面（靠近一端，扳机让位）',
-  'flat-up': '平面朝上落地',
-  'convex-up': '凸面朝上落地',
-  frame: '试装框',
+  pause: '打印到 34 mm 暂停：放进 Joy-Con（按键面朝下），再放垫板，继续打',
+  'flat-up': '平面朝上',
+  'convex-up': '凸面朝上',
+  port: '底端尖角：插头槽',
+  straight: '直边：插头槽和两个针孔',
 };
 document.getElementById('label').textContent = LABELS[view] || view;
 
@@ -38,30 +36,63 @@ function parseStl(buf) {
     return pos;
   }
   const text = new TextDecoder().decode(buf);
-  const nums = [...text.matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].flatMap((m) => [+m[1], +m[2], +m[3]]);
-  return new Float32Array(nums);
+  return new Float32Array([...text.matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].flatMap((m) => [+m[1], +m[2], +m[3]]));
+}
+
+// Smooth normals across faces that meet at less than 35 degrees, keep sharp edges sharp.
+function creasedNormals(pos) {
+  const n = pos.length / 9, fn = new Float32Array(n * 3), map = new Map();
+  const key = (i) => `${pos[i].toFixed(3)},${pos[i + 1].toFixed(3)},${pos[i + 2].toFixed(3)}`;
+  for (let f = 0; f < n; f++) {
+    const o = f * 9;
+    const ax = pos[o + 3] - pos[o], ay = pos[o + 4] - pos[o + 1], az = pos[o + 5] - pos[o + 2];
+    const bx = pos[o + 6] - pos[o], by = pos[o + 7] - pos[o + 1], bz = pos[o + 8] - pos[o + 2];
+    let x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
+    const l = Math.hypot(x, y, z) || 1;
+    fn[f * 3] = x / l; fn[f * 3 + 1] = y / l; fn[f * 3 + 2] = z / l;
+    for (let c = 0; c < 3; c++) {
+      const k = key(o + c * 3);
+      (map.get(k) || map.set(k, []).get(k)).push(f);
+    }
+  }
+  const out = new Float32Array(pos.length), cos = Math.cos(35 * Math.PI / 180);
+  for (let f = 0; f < n; f++) {
+    for (let c = 0; c < 3; c++) {
+      let x = 0, y = 0, z = 0;
+      for (const g of map.get(key(f * 9 + c * 3))) {
+        const d = fn[f * 3] * fn[g * 3] + fn[f * 3 + 1] * fn[g * 3 + 1] + fn[f * 3 + 2] * fn[g * 3 + 2];
+        if (d >= cos) { x += fn[g * 3]; y += fn[g * 3 + 1]; z += fn[g * 3 + 2]; }
+      }
+      const l = Math.hypot(x, y, z) || 1;
+      out.set([x / l, y / l, z / l], f * 9 + c * 3);
+    }
+  }
+  return out;
 }
 
 async function load(name, material) {
-  const buf = await (await fetch(`out/${name}.stl?${Date.now()}`)).arrayBuffer();
+  const buf = await (await fetch(`out/preview/${name}.stl?${Date.now()}`)).arrayBuffer();
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(parseStl(buf), 3));
-  g.computeVertexNormals();
-  return new THREE.Mesh(g, material);
+  const pos = parseStl(buf);
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(creasedNormals(pos), 3));
+  const m = new THREE.Mesh(g, material);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  return m;
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(innerWidth, innerHeight);
-renderer.localClippingEnabled = true;
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf3efe8);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7d70, 1.6));
-const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-sun.position.set(80, 200, 120);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7d70, 1.5));
+const sun = new THREE.DirectionalLight(0xffffff, 2.3);
+sun.position.set(90, 220, 140);
 sun.castShadow = true;
 Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, far: 600 });
 sun.shadow.mapSize.set(2048, 2048);
@@ -69,66 +100,60 @@ sun.shadow.bias = -0.0008;
 sun.shadow.normalBias = 0.6;
 scene.add(sun);
 
-const clip = [];
-if (view === 'section') clip.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0));
-if (view === 'section-end') clip.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 42));
-const red = new THREE.MeshStandardMaterial({ color: 0xb3261e, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: clip });
-const red2 = new THREE.MeshStandardMaterial({ color: 0xc8402f, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: clip });
-const pad = new THREE.MeshStandardMaterial({ color: 0x2b8fd6, roughness: 0.4, transparent: true, opacity: view.startsWith('section') ? 1 : 0.85, side: THREE.DoubleSide, clippingPlanes: clip });
-
-// CAD is z-up; three.js is y-up.
-const world = new THREE.Group();
-world.rotation.x = -Math.PI / 2;
-scene.add(world);
+const PAUSE = 34.0;
+const clip = view === 'pause' ? [new THREE.Plane(new THREE.Vector3(0, -1, 0), PAUSE)] : [];
+renderer.localClippingEnabled = true;
+const wood = new THREE.MeshStandardMaterial({ color: 0xa8743f, roughness: 0.75, side: THREE.DoubleSide, clippingPlanes: clip });
+const plateMat = new THREE.MeshStandardMaterial({ color: 0xd8b27a, roughness: 0.75, side: THREE.DoubleSide });
+const pad = new THREE.MeshStandardMaterial({ color: 0x2b8fd6, roughness: 0.4, side: THREE.DoubleSide });
 
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.ShadowMaterial({ opacity: 0.18 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
 
-const [base, lid, jc, frame] = await Promise.all([
-  load('base', red), load('lid', red2), load('joycon-proxy', pad), load('fit-frame', red),
-]);
-for (const m of [base, lid, jc, frame]) { m.castShadow = true; m.receiveShadow = true; }
+const [shell, plate, jc] = await Promise.all([load('shell', wood), load('plate', plateMat), load('joycon', pad)]);
 
+// CAD is z-up with the flat side at z = Z_TOP; three.js is y-up.
+const Z_TOP = 13.4, Z_BOT = -22.6;
+const world = new THREE.Group();
+world.rotation.x = -Math.PI / 2;
+scene.add(world);
 const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 1, 3000);
-const Z_BOT = -21.5, Z_TOP = 13.3;
 
-if (view === 'exploded') {
-  world.add(base, jc, lid);
-  jc.position.z = 30;
-  lid.position.z = 70;
+if (view === 'pause') {
+  // Print orientation: flat side on the bed (flip about x), parts hovering above.
+  const flip = new THREE.Group();
+  flip.rotation.x = Math.PI;
+  flip.position.z = Z_TOP;
+  flip.add(shell, jc, plate);
+  jc.position.z = -38;
+  plate.position.z = -72;
+  world.add(flip);
+  camera.position.set(170, 190, 230);
+  camera.lookAt(0, 52, 0);
+} else if (view === 'flat-up' || view === 'straight' || view === 'port') {
+  world.add(shell);
   world.position.y = -Z_BOT;
-  camera.position.set(185, 205, 240);
-  camera.lookAt(0, 50, 10);
-} else if (view === 'assembled') {
-  world.add(base, lid);
-  world.position.y = -Z_BOT;
-  camera.position.set(140, 115, 165);
-  camera.lookAt(0, 14, 18);
-} else if (view.startsWith('section')) {
-  world.add(base, lid, jc);
-  world.position.y = -Z_BOT;
-  const cx = view === 'section' ? 0 : 42;
-  camera.position.set(cx + 150, 40, 25);
-  camera.lookAt(cx, 17, 25);
-  camera.fov = 22;
-} else if (view === 'flat-up') {
-  world.add(base, lid);
-  world.position.y = -Z_BOT;
-  camera.position.set(130, 105, 150);
-  camera.lookAt(0, 12, 15);
+  if (view === 'flat-up') {
+    camera.position.set(110, 125, -175);
+    camera.lookAt(0, 10, -28);
+  } else if (view === 'straight') {
+    camera.position.set(-40, 60, 170);
+    camera.lookAt(-5, 18, -5);
+  } else {
+    camera.position.set(-120, 45, 70);
+    camera.lookAt(-60, 18, 5);
+    camera.fov = 26;
+  }
 } else if (view === 'convex-up') {
-  world.add(base, lid);
-  world.rotation.x = Math.PI / 2;
+  const flip = new THREE.Group();
+  flip.rotation.x = Math.PI;
+  flip.add(shell);
+  world.add(flip);
   world.position.y = Z_TOP;
-  camera.position.set(130, 105, 150);
-  camera.lookAt(0, 12, -15);
-} else if (view === 'frame') {
-  world.add(frame);
-  world.position.y = 5.5;
-  camera.position.set(90, 120, 135);
-  camera.lookAt(0, 0, 15);
+  camera.position.set(110, 120, 170);
+  camera.lookAt(0, 12, 28);
 }
 camera.updateProjectionMatrix();
 renderer.render(scene, camera);
