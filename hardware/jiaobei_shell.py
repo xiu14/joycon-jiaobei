@@ -75,6 +75,10 @@ DOME_IN = 12.0         # how far the back curves in by the bottom
 STRAIGHT_ROUND = 4.0   # the straight side only starts curving in this far down the back
 HORN_TIP_X = 86.0      # pointed tips along the straight side (<= HALF_A: plain round ends)
 HORN_FLANK_R = 0.0     # the edge from each tip up to the round end curves in with this radius (0: straight)
+PLAN_STYLE = "horned"  # "horned": round ends plus straight-edged tips; "segment": outer edge bulges right out to the tips
+SEG_END_R = 70.0       # segment style: radius of each end ...
+SEG_U = 44.0           # ... centred this far from the middle ...
+SEG_TIP_DEG = 62.0     # ... meeting the straight side at this angle
 
 MIN_WALL = 1.8
 HERE = Path(__file__).resolve().parent
@@ -116,6 +120,42 @@ def plan_wire(y_in: float = Y_IN, half_b: float = HALF_B) -> cq.Wire:
         .wires()
         .val()
     )
+
+
+def segment_wire(y_in: float, half_b: float) -> cq.Wire:
+    """Pointed tips with the outer edge bulging all the way out to them, like
+    a slice off a disc: each end is a circle of radius SEG_END_R whose centre
+    sits below the straight side, so it cuts the straight side at
+    SEG_TIP_DEG; one big arc over the top joins the two ends tangentially."""
+    r, u = SEG_END_R, SEG_U
+    k = -r * math.cos(math.radians(SEG_TIP_DEG))     # end-circle centre, relative to the straight side
+    xt = u + math.sqrt(r * r - k * k)                  # tip
+    v = half_b
+    cyb = ((v - r) ** 2 - u * u - k * k) / (2 * ((v - r) - k))
+    n = math.hypot(u, k - cyb)
+    ex, ey = u + r * u / n, k + r * (k - cyb) / n      # where the big arc joins the end circle
+    at, a2 = math.atan2(-k, xt - u), math.atan2(ey - k, ex - u)
+    assert at < a2, "end circle must reach the big arc above the tip"
+    am = (at + a2) / 2
+    mx, my = u + r * math.cos(am), k + r * math.sin(am)
+    y = y_in
+    return (
+        cq.Workplane("XY")
+        .moveTo(-xt, y)
+        .lineTo(xt, y)
+        .threePointArc((mx, y + my), (ex, y + ey))
+        .threePointArc((0, y + half_b), (-ex, y + ey))
+        .threePointArc((-mx, y + my), (-xt, y))
+        .close()
+        .wires()
+        .val()
+    )
+
+
+def outline_wire(y_in: float, half_b: float) -> cq.Wire:
+    if PLAN_STYLE == "segment":
+        return segment_wire(y_in, half_b)
+    return horned_wire(y_in, half_b)
 
 
 def horned_wire(y_in: float, half_b: float) -> cq.Wire:
@@ -208,7 +248,7 @@ def exterior() -> cq.Shape:
     a half moon whose straight side lies STRAIGHT_ROUND further out, then cut
     flat, so the straight side stays upright down past the Joy-Con and only
     rounds off near the bottom."""
-    plan = horned_wire(Y_IN - STRAIGHT_ROUND, HALF_B + STRAIGHT_ROUND)
+    plan = outline_wire(Y_IN - STRAIGHT_ROUND, HALF_B + STRAIGHT_ROUND)
     depth = Z_TOP - Z_BOT
     sections = []
     n = 10
