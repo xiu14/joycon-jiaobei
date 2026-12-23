@@ -12,7 +12,9 @@ straight side; x runs along the Joy-Con, its top (ZL / ZR) at +x for the left
 one and at -x for the right one. The outside is the same for both; the
 screws are never mirrored, so every thread is right-handed.
 
-Joy-Con details, plug and rail-button positions are estimates until measured.
+Charging: undo the screws and take the Joy-Con out. The charging cable's plug
+slides on from beyond the Joy-Con's bottom end, so a port for it would have to
+cut through a tip.
 
 Run:  hardware/.venv/bin/python hardware/jiaobei_two_part.py
 Out:  hardware/out/print/*.stl   (print orientation)
@@ -29,46 +31,46 @@ from pathlib import Path
 import manifold3d as mf
 import numpy as np
 
-# --- Joy-Con. 102 x 35.9 x 13.9 body and 28.4 overall are public figures; the
-# rest is estimated with room to spare.
+# --- Joy-Con. 102 x 35.9 x 13.9 body and 28.4 overall are public figures (27
+# measured with calipers). Corners, sticks and the SL / SR button were read off
+# a straight-down photo, good to a millimetre or two.
 JC_LEN, JC_WID, JC_BODY = 102.0, 35.9, 13.9
-JC_OUTER_R = 10.0       # must not be rounder than the real part
-FIT = 0.3
+JC_OUTER_R = 14.0       # must not be rounder than the real part
+FIT = 0.4
 STICK_ZONE = 11.6       # button face to stick top
 STICK_R = 9.5           # hole for the stick cap
-STICK_SLOP = 3.0        # ... stretched this much each way along x
-STICK_FROM_TOP = {"L": 28.0, "R": 57.0}
-STICK_FROM_RAIL = 18.0
+STICK_SLOP = 2.5        # ... stretched this much each way along x
+STICK_SLOP_Y = 1.0      # ... and across
+STICK_FROM_TOP = {"L": 22.5, "R": 51.0}
+STICK_FROM_RAIL = {"L": 20.0, "R": 18.5}
 TRIGGER_ZONE = 5.4      # room behind the back for ZL / ZR
 TRIGGER_LEN = 28.0
 LEDGE = 1.5             # the button face rests on a rim this wide
 BACK_GAP = 0.4          # between the Joy-Con's back and the base; pad with felt if it rattles
 
 # --- Outline: disc cut by the straight side
-HALF_LEN = 78.0         # to the tips before rounding
-WIDTH = 71.0
+HALF_LEN = 74.0         # to the tips before rounding
+WIDTH = 67.0
 HEIGHT = 40.0
-DOME_IN = 34.0          # how far the arc side curves in by the top
+DOME_IN = 30.0          # how far the arc side curves in by the top
 STRAIGHT_IN = 24.0      # the same for the straight side (starts higher up)
 TIP_BLEND = 5.0         # rounding where the arc meets the straight side
 EDGE = 0.5              # small chamfer around the flat side
-RAIL_WALL = 10.8        # straight side to rail; leaves room for a plug channel
+RAIL_WALL = 3.0         # straight side to rail
 
 # --- Base and screws
 SKIN = 1.8              # base under the trigger pocket
 BASE = 4.4              # base thickness = height of the seam
-SCREWS = [(-61.0, 18.5), (61.0, 18.5), (0.0, 58.0)]
+SCREWS = [(-60.0, 11.5), (60.0, 11.5), (0.0, 53.0)]
 THREAD_R, THREAD_E, PITCH = 5.2, 0.75, 4.0   # round thread: a circle of THREAD_R spun THREAD_E off centre
 THREAD_FIT = 0.25       # radial clearance; the screw test tells whether to change it
 THREAD_LEN = 11.0       # inside the shell
 HEAD_R, HEAD_RIM = 7.7, 1.0
 SLOT_W, SLOT_D = 2.4, 1.8
 
-# --- Rail access (estimated)
+# --- Pin hole over the rail button (SL / SR) nearest the top, to wake the Joy-Con
 PIN_D = 2.0
-WAKE_FROM_TOP, SYNC_FROM_TOP = 22.0, 53.0
-PLUG_BODY = None        # length of the charging plug; None = no charging port. Set it once measured.
-PLUG_W, PLUG_T, PLUG_RAIL, PLUG_FIT = 12.0, 8.0, 28.0, 0.4
+WAKE_FROM_TOP = 25.0
 
 MIN_WALL = 1.8
 OUT = Path(__file__).resolve().parent / "out"
@@ -165,28 +167,16 @@ def cavity(side: str) -> mf.Manifold:
     rise = STICK_ZONE
     c = prism(body_outline(), BASE - 1, Z_FACE)
     c += frustum(body_outline(LEDGE), Z_FACE - 0.01, body_outline(LEDGE + rise), Z_STICK)
-    sx, sy = s * (JC_LEN / 2 - STICK_FROM_TOP[side]), Y0 + FIT + STICK_FROM_RAIL
-    ends = (sx - STICK_SLOP, sx + STICK_SLOP)
-    cone = STICK_R - 5.0
-    c += mf.Manifold.batch_hull([cyl(x, sy, Z_FACE - 0.01, Z_STICK, STICK_R) for x in ends])
-    c += mf.Manifold.batch_hull([cyl(x, sy, Z_STICK - 0.01, Z_STICK + 3.0, STICK_R, cone + 2.0) for x in ends])
+    sx, sy = s * (JC_LEN / 2 - STICK_FROM_TOP[side]), Y0 + FIT + STICK_FROM_RAIL[side]
+    spots = [(sx + dx, sy + dy) for dx in (-STICK_SLOP, STICK_SLOP) for dy in (-STICK_SLOP_Y, STICK_SLOP_Y)]
+    c += mf.Manifold.batch_hull([cyl(x, y, Z_FACE - 0.01, Z_STICK, STICK_R) for x, y in spots])
+    c += mf.Manifold.batch_hull([cyl(x, y, Z_STICK - 0.01, Z_STICK + 3.0, STICK_R, STICK_R - 3.0) for x, y in spots])
     return c
 
 
-def rail_access(side: str) -> mf.Manifold:
-    s = 1 if side == "L" else -1
-    out = mf.Manifold()
-    for from_top in (WAKE_FROM_TOP, SYNC_FROM_TOP):
-        pin = mf.Manifold.cylinder(RAIL_WALL + 2, PIN_D / 2).rotate((-90, 0, 0))
-        out += pin.translate((s * (JC_LEN / 2 - from_top), -1, Z_RAIL))
-    if PLUG_BODY:
-        far = X1 + PLUG_BODY + 1.0
-        assert inside(far + 3.0, 3.0, 0.5) < 0, "charging port would cut through the tip"
-        half = PLUG_W / 2 + PLUG_FIT
-        slot = box(-far, -X1 + PLUG_RAIL, Y0 - PLUG_T - PLUG_FIT, Y0 + 0.1, Z_RAIL - half, Z_RAIL + half)
-        slot += box(-far, -X1, -5, Y0 + 0.1, Z_RAIL - half, Z_RAIL + half)
-        out += slot if s > 0 else slot.mirror((1, 0, 0))
-    return out
+def pin_hole(side: str) -> mf.Manifold:
+    x = (1 if side == "L" else -1) * (JC_LEN / 2 - WAKE_FROM_TOP)
+    return mf.Manifold.cylinder(RAIL_WALL + 2, PIN_D / 2).rotate((-90, 0, 0)).translate((x, -1, Z_RAIL))
 
 
 def screw_holes() -> mf.Manifold:
@@ -196,7 +186,7 @@ def screw_holes() -> mf.Manifold:
 
 
 def shell(side: str) -> mf.Manifold:
-    return exterior().trim_by_plane((0, 0, 1), BASE) - cavity(side) - rail_access(side) - screw_holes()
+    return exterior().trim_by_plane((0, 0, 1), BASE) - cavity(side) - pin_hole(side) - screw_holes()
 
 
 def base(side: str) -> mf.Manifold:

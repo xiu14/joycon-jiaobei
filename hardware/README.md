@@ -1,6 +1,6 @@
 # 筊杯外壳（3D 打印，Joy-Con 装在里面）
 
-一只 Switch 1 代 Joy-Con 对应一只筊杯，155 × 71 × 40 mm。每只由圆背壳、底盖和三颗打印的大螺丝组成，螺丝用硬币拧。
+一只 Switch 1 代 Joy-Con 对应一只筊杯，147 × 67 × 40 mm。每只由圆背壳、底盖和三颗打印的大螺丝组成，螺丝用硬币拧。
 
 Joy-Con 按键面朝圆背，摇杆顶在圆背最高处。所以**平面这侧是 Joy-Con 的背面**，和 App 现在的约定（按键面朝上算平面朝上）相反，装壳使用前要先改 App。
 
@@ -14,11 +14,11 @@ hardware/.venv/bin/python hardware/jiaobei_two_part.py   # out/print/*.stl（打
 
 脚本会检查壁厚（至少 1.8 mm）和零件之间有没有重叠，不合格会报错。
 
-**没有实测、要改的尺寸**都在脚本开头：
+Joy-Con 的长宽厚是公开数据，圆角、摇杆和 SL/SR 的位置是从正上方拍的照片里量的，误差一两毫米。轮廓试装件不合适的话，改脚本开头的 `JC_OUTER_R`、`FIT`、`STICK_*`；针孔位置是 `WAKE_FROM_TOP`。
 
-- Joy-Con：长宽厚是公开数据；圆角 `JC_OUTER_R`、摇杆 `STICK_*`、扳机 `TRIGGER_*` 是估的。
-- 针孔：`WAKE_FROM_TOP`（SL/SR，唤醒）、`SYNC_FROM_TOP`（配对键），从 Joy-Con 顶端量起。
-- 充电插头：`PLUG_*`。`PLUG_BODY` 填上插头长度才会开充电口，太长会切到尖角，脚本会报错。
+**充电**：拧开螺丝，取出 Joy-Con 充。充电线插头要从底端外面推上滑轨，在壳上开口会挖穿尖角，所以没有充电口。
+
+**唤醒**：断线后用牙签从直边的针孔戳一下（里面是 SL/SR 键）。
 
 预览：在项目根目录跑 `python3 -m http.server 8790 --bind 127.0.0.1`，打开 `http://127.0.0.1:8790/hardware/preview.html?view=pair`（另有 `exploded`、`inside`、`section`）。
 

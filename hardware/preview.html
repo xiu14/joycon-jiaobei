@@ -84,8 +84,8 @@ const clip = CUT ? [new THREE.Plane(new THREE.Vector3(0, 0, -1), 0)] : [];
 const mat = (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.65, side: THREE.DoubleSide, clippingPlanes: clip });
 const wood = mat(0xb98550), light = mat(0xd2a878), dark = mat(0x7a4d28), blue = mat(0x2b8fd6), black = mat(0x333333);
 
-const SCREWS = [[-61, 18.5], [61, 18.5], [0, 58]];
-const Z_BACK = 7.2, Y0 = 11.1;
+const SCREWS = [[-60, 11.5], [60, 11.5], [0, 53]];
+const Z_BACK = 7.2, Y0 = 3.4;
 const geo = {};
 for (const n of ['shell-L', 'base-L', 'shell-R', 'base-R', 'screw']) geo[n] = await load(n);
 
@@ -128,9 +128,9 @@ function joycon() {      // rough left Joy-Con, face at +z
   s.absarc(-51 + r, y1 - r, r, Math.PI / 2, Math.PI);
   const body = mesh(new THREE.ExtrudeGeometry(s, { depth: 13.9, bevelEnabled: false }), blue);
   const stick = mesh(new THREE.CylinderGeometry(7.5, 7.5, 3, 48), black);
-  stick.rotation.x = Math.PI / 2; stick.position.set(23, Y0 + 18, 13.9 + 9);
+  stick.rotation.x = Math.PI / 2; stick.position.set(28.5, Y0 + 20, 13.9 + 9);
   const stem = mesh(new THREE.CylinderGeometry(4, 5, 8, 32), black);
-  stem.rotation.x = Math.PI / 2; stem.position.set(23, Y0 + 18, 13.9 + 4);
+  stem.rotation.x = Math.PI / 2; stem.position.set(28.5, Y0 + 20, 13.9 + 4);
   const trig = mesh(new THREE.BoxGeometry(20, 24, 4.4), black);
   trig.position.set(39, Y0 + 18, -2.2);
   const g = group(body, stick, stem, trig);
@@ -167,7 +167,7 @@ if (view === 'pair') {
 } else {
   // Cut through the two tip screws, looking from the straight side.
   const g = group(mesh(geo['shell-L'], wood), mesh(geo['base-L'], light), joycon(), screws());
-  g.position.y = -19;
+  g.position.y = -12;
   world.add(g);
   ground.visible = false;
   camera.position.set(0, 40, 420); camera.lookAt(0, 20, 0);
