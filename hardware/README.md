@@ -28,7 +28,7 @@ Joy-Con 的长宽厚是公开数据，圆角、摇杆和 SL/SR 的位置是从�
 
 1. **先打试装件**
    - `screw.stl` 一颗加 `test-screw-block.stl`：拧着太紧就加大 `THREAD_FIT`，太松就减小。
-   - `test-outline-L.stl`、`test-outline-R.stl`：Joy-Con 按键面朝下放进去，看轮廓松紧，以及摇杆能不能穿过去。
+   - `test-outline-L.stl`、`test-outline-R.stl`：把 Joy-Con 按键面朝里放进去，看轮廓松紧、摇杆能不能进孔，以及摇杆顶有没有高出框口（不该高出）。
 2. **正式打印**：`shell-L`、`shell-R`、`base-L`、`base-R` 各一个，`screw` 六颗。
    - 螺丝壁数调到 4 圈以上、填充 100%。木质 PLA 偏脆，断了就换普通 PLA 或 PETG。
 3. **组装**：圆背壳口朝上，Joy-Con 按键面朝下放进去，盖上底盖，拧三颗螺丝，拧到齐平就停。晃动有响声就在 Joy-Con 背面垫一小片毛毡。

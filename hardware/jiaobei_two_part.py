@@ -160,17 +160,22 @@ def thread(z0, z1, grow=0.0):
 
 
 # --- Inside ------------------------------------------------------------------
+def stick_hole(side: str, z0, z1, r0, r1=None) -> mf.Manifold:
+    s = 1 if side == "L" else -1
+    sx, sy = s * (JC_LEN / 2 - STICK_FROM_TOP[side]), Y0 + FIT + STICK_FROM_RAIL[side]
+    return mf.Manifold.batch_hull([
+        cyl(sx + dx, sy + dy, z0, z1, r0, r1)
+        for dx in (-STICK_SLOP, STICK_SLOP) for dy in (-STICK_SLOP_Y, STICK_SLOP_Y)])
+
+
 def cavity(side: str) -> mf.Manifold:
     """Open towards the base. The ceiling slopes in at 45 degrees, so the
     shell prints open side down without supports."""
-    s = 1 if side == "L" else -1
     rise = STICK_ZONE
     c = prism(body_outline(), BASE - 1, Z_FACE)
     c += frustum(body_outline(LEDGE), Z_FACE - 0.01, body_outline(LEDGE + rise), Z_STICK)
-    sx, sy = s * (JC_LEN / 2 - STICK_FROM_TOP[side]), Y0 + FIT + STICK_FROM_RAIL[side]
-    spots = [(sx + dx, sy + dy) for dx in (-STICK_SLOP, STICK_SLOP) for dy in (-STICK_SLOP_Y, STICK_SLOP_Y)]
-    c += mf.Manifold.batch_hull([cyl(x, y, Z_FACE - 0.01, Z_STICK, STICK_R) for x, y in spots])
-    c += mf.Manifold.batch_hull([cyl(x, y, Z_STICK - 0.01, Z_STICK + 3.0, STICK_R, STICK_R - 3.0) for x, y in spots])
+    c += stick_hole(side, Z_FACE - 0.01, Z_STICK, STICK_R)
+    c += stick_hole(side, Z_STICK - 0.01, Z_STICK + 3.0, STICK_R, STICK_R - 3.0)
     return c
 
 
@@ -223,10 +228,15 @@ def test_screw_block() -> mf.Manifold:
 
 
 def test_outline(side: str) -> mf.Manifold:
-    """A frame of the pocket around the button face: does the Joy-Con drop in?"""
+    """A thin hat over the button face, open at the stick's full height: the
+    Joy-Con must drop in, the stick must find its hole, and its top must end
+    below the rim."""
+    t = 2.8                 # 2 mm across the 45 degree slope
     o = mf.CrossSection(body_outline()).offset(2.4, mf.JoinType.Round)
-    frame = o.extrude(8.0).translate((0, 0, Z_FACE - 5.0))
-    return frame - cavity(side)
+    hat = o.extrude(6.0).translate((0, 0, Z_FACE - 5.0))
+    hat += frustum(body_outline(LEDGE - t), Z_FACE + 1.0 - 0.01, body_outline(LEDGE + STICK_ZONE - t), Z_STICK)
+    hat += stick_hole(side, Z_FACE, Z_STICK, STICK_R + 1.6)
+    return (hat - cavity(side)).trim_by_plane((0, 0, -1), -(Z_STICK - 0.01))
 
 
 # --- Output ------------------------------------------------------------------
