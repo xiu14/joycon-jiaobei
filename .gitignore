@@ -14,5 +14,3 @@ android/local.properties
 *.jks
 signing.env
 web/vendor/
-hardware/.venv/
-hardware/out/
