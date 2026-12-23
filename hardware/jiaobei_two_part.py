@@ -62,8 +62,8 @@ SKIN = 1.8              # base under the trigger pocket
 BASE = 4.4              # base thickness = height of the seam
 SCREWS = [(-60.0, 11.5), (60.0, 11.5), (0.0, 53.0)]
 THREAD_R, THREAD_E, PITCH = 5.2, 0.75, 4.0   # round thread: a circle of THREAD_R spun THREAD_E off centre
-THREAD_FIT = 0.25       # radial clearance; the screw test tells whether to change it
-TEST_FITS = (0.40, 0.55, 0.70)   # clearances in the screw test block; 0.25 seized after one turn
+THREAD_FIT = 0.40       # radial clearance, picked with the screw test block
+TEST_FITS = (0.40, 0.55, 0.70)   # clearances in the screw test block (0.25 seized after one turn)
 THREAD_LEN = 11.0       # inside the shell
 HEAD_R, HEAD_RIM = 7.7, 1.0
 SLOT_W, SLOT_D = 2.4, 1.8
@@ -204,7 +204,7 @@ def base(side: str) -> mf.Manifold:
     b += prism(body_outline(FIT), BASE - 0.5, Z_BACK - BACK_GAP)
     trig = prism(body_outline(), SKIN, Z_BACK + 1) ^ box(X1 - TRIGGER_LEN, X1 + 1, 0, 100, 0, 50)
     b -= trig if s > 0 else trig.mirror((1, 0, 0))
-    r, clear = HEAD_R + 0.3, THREAD_R + THREAD_E + 0.35
+    r, clear = HEAD_R + 0.3, THREAD_R + THREAD_E + 0.5
     hole = cyl(0, 0, -1, HEAD_RIM, r) + cyl(0, 0, HEAD_RIM - 0.001, HEAD_RIM + r - clear, r, clear) + cyl(0, 0, 0, 20, clear)
     for x, y in SCREWS:
         b -= hole.translate((x, y, 0))
