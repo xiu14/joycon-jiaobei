@@ -63,13 +63,14 @@ BASE = 4.4              # base thickness = height of the seam
 SCREWS = [(-60.0, 11.5), (60.0, 11.5), (0.0, 53.0)]
 THREAD_R, THREAD_E, PITCH = 5.2, 0.75, 4.0   # round thread: a circle of THREAD_R spun THREAD_E off centre
 THREAD_FIT = 0.25       # radial clearance; the screw test tells whether to change it
+TEST_FITS = (0.40, 0.55, 0.70)   # clearances in the screw test block; 0.25 seized after one turn
 THREAD_LEN = 11.0       # inside the shell
 HEAD_R, HEAD_RIM = 7.7, 1.0
 SLOT_W, SLOT_D = 2.4, 1.8
 
 # --- Pin hole over the rail button (SL / SR) nearest the top, to wake the Joy-Con
 PIN_D = 2.0
-WAKE_FROM_TOP = 25.0
+WAKE_FROM_TOP = 24.3
 
 MIN_WALL = 1.8
 OUT = Path(__file__).resolve().parent / "out"
@@ -222,10 +223,19 @@ def screw() -> mf.Manifold:
 
 # --- Test pieces -------------------------------------------------------------
 def test_screw_block() -> mf.Manifold:
-    """Same threaded hole and lead-in as the shell, 14 mm tall."""
-    h = thread(-1, THREAD_LEN + 1.5, THREAD_FIT)
-    h += cyl(0, 0, -1, 1.0, THREAD_R + THREAD_E + THREAD_FIT + 1.0, THREAD_R + THREAD_E - 0.5)
-    return box(-10, 10, -10, 10, 0, THREAD_LEN + 3) - h
+    """The shell's threaded hole and lead-in three times over, looser each
+    time (TEST_FITS); one, two or three dots on top tell them apart."""
+    step, h = 17.0, THREAD_LEN + 1.0
+    n = len(TEST_FITS)
+    block = box(-step / 2 - 1, step * (n - 0.5) + 1, -9, 12, 0, h)
+    for i, fit in enumerate(TEST_FITS):
+        # Printed the way the shell is: mouth on the bed.
+        hole = thread(-1, h + 1, fit)
+        hole += cyl(0, 0, -1, 1.0, THREAD_R + THREAD_E + fit + 1.0, THREAD_R + THREAD_E - 0.5)
+        block -= hole.translate((i * step, 0, 0))
+        for k in range(i + 1):
+            block -= cyl(i * step + (k - i / 2) * 3.0, 9.7, h - 1.0, h + 1, 1.0)
+    return block
 
 
 def test_outline(side: str) -> mf.Manifold:
