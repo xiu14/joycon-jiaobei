@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ThrowJudge, FACE, RESULT, faceOf, resultOf } from '../web/lib/jiaobei.js';
+import { ThrowJudge, FACE, RESULT, faceOf, resultOf, inShell } from '../web/lib/jiaobei.js';
 import { qFromUnitVectors, qRotate, qMul, qFromRotationVector, qConj } from '../web/lib/quat.js';
 
 const close = (a, b, eps = 1e-6) => a.every((v, i) => Math.abs(v - b[i]) < eps);
@@ -47,6 +47,21 @@ test('real recording: one throw, judged 圣杯', () => {
     const q = track.samples[track.samples.length - 1].q;
     const flatNormal = qRotate(q, [0, 0, 1]); // device +Z = flat side, in world (Y up)
     assert.equal(flatNormal[1] > 0.5 ? FACE.FLAT : FACE.ROUND, face);
+  }
+});
+
+test('in the printed shell the same throw lands with the faces swapped', () => {
+  const rec = JSON.parse(readFileSync(new URL('./fixtures/x8-throw-sheng.json', import.meta.url)));
+  const sides = Object.fromEntries(rec.meta.devices.map((d) => [d.index, d.side]));
+  const results = [];
+  const judge = new ThrowJudge({ onEvent: (e) => e.type === 'result' && results.push(e) });
+  judge.setPads(['L', 'R']);
+  for (const r of rec.samples) judge.push(sides[r[1]], r[0], inShell([r[2], r[3], r[4]]), inShell([r[5], r[6], r[7]]));
+  assert.equal(results.length, 1);
+  assert.deepEqual(results[0].faces, { L: FACE.ROUND, R: FACE.FLAT });
+  for (const [key, face] of Object.entries(results[0].faces)) {
+    const { q } = results[0].episode.tracks[key].samples.at(-1);
+    assert.equal(qRotate(q, [0, 0, 1])[1] > 0.5 ? FACE.FLAT : FACE.ROUND, face);
   }
 });
 

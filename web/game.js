@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.js';
-import { ThrowJudge, RESULT_TEXT, FACE } from './lib/jiaobei.js';
+import { ThrowJudge, RESULT_TEXT, FACE, inShell } from './lib/jiaobei.js';
 import { connectNative } from './lib/native-source.js';
 import { connectReplay } from './lib/replay-source.js';
 import { qianFor } from './lib/qian.js';
@@ -15,6 +15,7 @@ const SIDES = ['L', 'R'];
 const FACE_TEXT = { flat: '平面朝上', round: '凸面朝上', edge: '立着' };
 const ROUND_KEY = 'jiaobei-round';
 const ROUND_SIZE = 3;
+const SHELL_KEY = 'jiaobei-shell';
 localStorage.removeItem('jiaobei-history'); // 0.2.0 kept a flat list
 const SLOW_REPLAY_SPEED = 0.45; // 「再看一遍」
 const LAND_TAIL_MS = 400; // the automatic replay stops this long after the later landing
@@ -34,6 +35,7 @@ let resultAt = 0;
 let qianTimer = null;
 let shownQian = null;
 let asking = null; // token of the AI request in flight
+let shelled = localStorage.getItem(SHELL_KEY) === '1'; // Joy-Cons are inside the printed shells
 
 function log(msg) {
   native?.log(msg);
@@ -99,7 +101,9 @@ function onPads(list) {
 
 function onSample(id, t, a, g) {
   const side = sideById.get(id);
-  if (side) judge.push(side, t, a, g);
+  if (!side) return;
+  if (shelled) judge.push(side, t, inShell(a), inShell(g));
+  else judge.push(side, t, a, g);
 }
 
 // ---------------------------------------------------------------- 3D scene
@@ -611,6 +615,7 @@ function updateUi() {
     chip.classList.toggle('calibrating', connected.has(side) && !judge.isCalibrated(side));
   }
   $('prompt').textContent = promptText();
+  $('shellBtn').setAttribute('aria-checked', String(shelled));
   renderRound();
 }
 
@@ -634,6 +639,18 @@ $('replayBtn').addEventListener('click', () => {
     showResult(lastResult);
     startReplay(lastResult, SLOW_REPLAY_SPEED);
   }
+});
+$('shellBtn').addEventListener('click', () => {
+  shelled = !shelled;
+  localStorage.setItem(SHELL_KEY, shelled ? '1' : '0');
+  // Everything tracked so far is in the other frame: start the pads over.
+  judge.setPads([]);
+  judge.setPads(SIDES.filter((s) => connected.has(s)));
+  mode = 'live';
+  hideResult();
+  flashPrompt(shelled ? '已按筊杯外壳判定：底盖朝上算平面' : '已按裸手柄判定：按键朝上算平面');
+  log(`外壳：${shelled ? '已装' : '未装'}`);
+  updateUi();
 });
 $('clearBtn').addEventListener('click', () => {
   localStorage.removeItem(ROUND_KEY);

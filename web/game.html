@@ -148,6 +148,14 @@
   }
   .menu-item:active { background: #3a2c25; }
   .menu-item:disabled { color: #6b5b51; }
+  .menu-item.toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .menu-item.toggle::after {
+    content: ""; width: 34px; height: 20px; border-radius: 999px; flex: none;
+    background: radial-gradient(circle at 10px 50%, var(--muted) 7px, transparent 7.5px) #46362d;
+  }
+  .menu-item.toggle[aria-checked="true"]::after {
+    background: radial-gradient(circle at 24px 50%, #fff 7px, transparent 7.5px) var(--red);
+  }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 8px; }
   .menu-version { padding: 6px 14px 4px; color: var(--muted); font-size: 12px; }
   [hidden] { display: none !important; }
@@ -174,6 +182,7 @@
     <button class="menu-item" id="replayBtn" role="menuitem" disabled>再看一遍</button>
     <button class="menu-item" id="clearBtn" role="menuitem">清空记录</button>
     <hr>
+    <button class="menu-item toggle" id="shellBtn" role="menuitemcheckbox" aria-checked="false">已装筊杯外壳</button>
     <button class="menu-item" id="aiSettingsBtn" role="menuitem">AI 解签设置</button>
     <a class="menu-item" href="probe.html" role="menuitem">传感器测试</a>
     <button class="menu-item" id="checkUpdate" role="menuitem" hidden>检查更新</button>

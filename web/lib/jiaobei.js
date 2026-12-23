@@ -5,7 +5,8 @@
 // tests/fixtures): Bluetooth delivers only ~25 reports/s there, so everything works on
 // sparse, irregular samples, and a throw onto a bed barely produces an impact spike.
 //
-// Face convention: the button side up (+Z up) is the flat side of the block.
+// Face convention: +Z up is the flat side of the block. For a bare Joy-Con that is the
+// button side; in the printed shell the buttons face the domed back, see inShell().
 
 import {
   qIdentity, qMul, qNormalize, qRotate, qFromRotationVector, qFromUnitVectors, qSlerp,
@@ -54,6 +55,10 @@ const std = (xs) => {
   const m = mean(xs);
   return Math.sqrt(mean(xs.map((x) => (x - m) ** 2)));
 };
+
+// Turns a reading from a Joy-Con mounted in the printed shell into the block's frame: the
+// Joy-Con lies the other way up in there, a half turn about its X axis.
+export const inShell = ([x, y, z]) => [x, -y, -z];
 
 export function faceOf(up, minZ = DEFAULTS.faceMinZ) {
   const z = normalize(up)[2];
