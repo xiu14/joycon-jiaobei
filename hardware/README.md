@@ -14,7 +14,7 @@ hardware/.venv/bin/python hardware/jiaobei_two_part.py   # out/print/*.stl（打
 
 脚本会检查壁厚（至少 1.8 mm）和零件之间有没有重叠，不合格会报错。
 
-Joy-Con 的长宽厚是公开数据，圆角、摇杆和 SL/SR 的位置是从正上方拍的照片里量的，误差一两毫米。轮廓试装件不合适的话，改脚本开头的 `JC_OUTER_R`、`FIT`、`STICK_*`；针孔位置是 `WAKE_FROM_TOP`。
+Joy-Con 的长宽厚是公开数据，圆角和 SL/SR 的位置是从正上方拍的照片里量的，误差一两毫米；轮廓松紧和摇杆位置已经用试装件核对过。轮廓试装件不合适的话，改脚本开头的 `JC_OUTER_R`、`FIT`、`STICK_*`；针孔位置是 `WAKE_FROM_TOP`。
 
 **充电**：拧开螺丝，取出 Joy-Con 充。充电线插头要从底端外面推上滑轨，在壳上开口会挖穿尖角，所以没有充电口。
 
