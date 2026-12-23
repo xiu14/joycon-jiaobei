@@ -45,7 +45,6 @@ STICK_FROM_TOP = {"L": 22.5, "R": 51.0}
 STICK_FROM_RAIL = {"L": 20.0, "R": 18.5}
 TRIGGER_ZONE = 5.4      # room behind the back for ZL / ZR
 TRIGGER_LEN = 28.0
-LEDGE = 1.5             # the button face rests on a rim this wide
 BACK_GAP = 0.4          # between the Joy-Con's back and the base; pad with felt if it rattles
 
 # --- Outline: disc cut by the straight side
@@ -169,11 +168,13 @@ def stick_hole(side: str, z0, z1, r0, r1=None) -> mf.Manifold:
 
 
 def cavity(side: str) -> mf.Manifold:
-    """Open towards the base. The ceiling slopes in at 45 degrees, so the
-    shell prints open side down without supports."""
+    """Open towards the base. The ceiling slopes in at 45 degrees right from the
+    pocket wall, so the shell prints open side down without supports: even a
+    1.5 mm flat ledge here came out as loose strings. The Joy-Con's edge rests
+    on the start of the slope."""
     rise = STICK_ZONE
     c = prism(body_outline(), BASE - 1, Z_FACE)
-    c += frustum(body_outline(LEDGE), Z_FACE - 0.01, body_outline(LEDGE + rise), Z_STICK)
+    c += frustum(body_outline(), Z_FACE - 0.01, body_outline(rise), Z_STICK)
     c += stick_hole(side, Z_FACE - 0.01, Z_STICK, STICK_R)
     c += stick_hole(side, Z_STICK - 0.01, Z_STICK + 3.0, STICK_R, STICK_R - 3.0)
     return c
@@ -234,7 +235,7 @@ def test_outline(side: str) -> mf.Manifold:
     t = 2.8                 # 2 mm across the 45 degree slope
     o = mf.CrossSection(body_outline()).offset(2.4, mf.JoinType.Round)
     hat = o.extrude(6.0).translate((0, 0, Z_FACE - 5.0))
-    hat += frustum(body_outline(LEDGE - t), Z_FACE + 1.0 - 0.01, body_outline(LEDGE + STICK_ZONE - t), Z_STICK)
+    hat += frustum(body_outline(1.0 - t), Z_FACE + 1.0 - 0.01, body_outline(STICK_ZONE - t), Z_STICK)
     hat += stick_hole(side, Z_FACE, Z_STICK, STICK_R + 1.6)
     return (hat - cavity(side)).trim_by_plane((0, 0, -1), -(Z_STICK - 0.01))
 
@@ -258,6 +259,22 @@ def save(m: mf.Manifold, path: Path):
 def grams(m, density=1.2, infill=0.15, wall=1.2):
     v, skin = m.volume(), min(m.volume(), m.surface_area() * wall)
     return (skin + (v - skin) * infill) * density / 1000
+
+
+def overhangs(m: mf.Manifold, limit=50.0) -> dict[float, float]:
+    """Area (mm2) per height of faces that hang over by more than `limit`
+    degrees from vertical, for a part as it lies on the bed."""
+    mesh = on_bed(m).to_mesh()
+    t = np.asarray(mesh.vert_properties)[:, :3][np.asarray(mesh.tri_verts)].astype(float)
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    area = np.linalg.norm(n, axis=1) / 2
+    down = -n[:, 2] / np.maximum(2 * area, 1e-12)
+    z = t[:, :, 2].mean(axis=1)
+    hit = (down > np.sin(np.radians(limit))) & (z > 0.05)
+    out: dict[float, float] = {}
+    for h, a in zip(np.round(z[hit] * 2) / 2, area[hit]):
+        out[h] = out.get(h, 0.0) + a
+    return {float(h): round(float(a), 1) for h, a in sorted(out.items()) if a > 0.5}
 
 
 def check(side: str, sh: mf.Manifold, b: mf.Manifold) -> dict[str, float]:
